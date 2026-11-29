@@ -1,5 +1,6 @@
 #include <algorithm> // std::clamp, std::min
 #include <cctype>
+#include <cstring> // std::strcmp
 #include <cmath> // pow
 #include <filesystem>
 #include <iostream>
@@ -18,6 +19,7 @@
 #include "architecture.hpp"
 
 #include "NeuralAmpModelerControls.h"
+#include "NAMLibrary.h"
 
 using namespace iplug;
 using namespace igraphics;
@@ -100,6 +102,8 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   mNoiseGateTrigger.AddListener(&mNoiseGateGain);
   mNoiseGateTrigger.AddListener(&mNoiseGateGainRight);
 
+  mLibrarySettings.Load();
+
   mMakeGraphicsFunc = [&]() {
 
 #ifdef OS_IOS
@@ -140,7 +144,11 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     const auto switchHandleBitmap = pGraphics->LoadBitmap(SLIDESWITCHHANDLE_FN);
     const auto meterBackgroundBitmap = pGraphics->LoadBitmap(METERBACKGROUND_FN);
 
-    const auto b = pGraphics->GetBounds();
+    // The main UI always occupies a PLUG_WIDTH x PLUG_HEIGHT area. It is built at the origin and then shifted right
+    // by _LayoutLibraryPanels() to make room for the Model/IR library panels when they are open. (The window may
+    // already be wider than PLUG_WIDTH here if it was reopened with panels showing.)
+    const IRECT b(0.0f, 0.0f, static_cast<float>(PLUG_WIDTH), static_cast<float>(PLUG_HEIGHT));
+    mMainUIOffsetX = 0.0f;
     const auto mainArea = b.GetPadded(-20);
     const auto contentArea = mainArea.GetPadded(-10);
     const auto titleHeight = 50.0f;
@@ -217,6 +225,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     };
 
     pGraphics->AttachBackground(BACKGROUND_FN);
+    pGraphics->GetBackgroundControl()->SetTargetAndDrawRECTs(b);
     pGraphics->AttachControl(new IBitmapControl(b, linesBitmap));
     pGraphics->AttachControl(new IVLabelControl(titleArea, "NEURAL AMP MODELER", titleStyle));
     pGraphics->AttachControl(new ISVGControl(modelIconArea, modelIconSVG));
@@ -305,6 +314,66 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     pGraphics
       ->AttachControl(new NAMKnobControl(slimKnobArea, kSlim, "Slim", style, knobBackgroundBitmap), kCtrlTagSlimKnob)
       ->Hide(true);
+
+    // Library panel toggle buttons, top-left of the main UI
+    {
+      const float toggleW = 58.0f, toggleH = 18.0f;
+      const auto modelsToggleArea = IRECT(contentArea.L, contentArea.T, contentArea.L + toggleW, contentArea.T + toggleH);
+      const auto irsToggleArea = modelsToggleArea.GetVShifted(toggleH + 4.0f);
+      pGraphics
+        ->AttachControl(new NAMLibraryToggleControl(
+          modelsToggleArea, "MODELS", [this]() { return mLibrarySettings.showModels; },
+          [this]() {
+            mLibrarySettings.showModels = !mLibrarySettings.showModels;
+            mLibrarySettings.Save();
+            _LayoutLibraryPanels();
+          }))
+        ->SetTooltip("Show or hide the list of models in your models folder");
+      pGraphics
+        ->AttachControl(new NAMLibraryToggleControl(
+          irsToggleArea, "IRs", [this]() { return mLibrarySettings.showIRs; },
+          [this]() {
+            mLibrarySettings.showIRs = !mLibrarySettings.showIRs;
+            mLibrarySettings.Save();
+            _LayoutLibraryPanels();
+          }))
+        ->SetTooltip("Show or hide the list of IRs in your IR folder");
+    }
+
+    // Library panels. They live outside the main UI area (group "LIBRARY") and are positioned by
+    // _LayoutLibraryPanels(), which runs when the UI opens.
+    {
+      const IRECT panelArea(0.0f, 0.0f, NAM_LIBRARY_PANEL_WIDTH, static_cast<float>(PLUG_HEIGHT));
+      auto* modelPanel = new NAMLibraryPanelControl(
+        panelArea, "Models", {".nam"},
+        [loadModelCompletionHandler](const std::string& path) {
+          WDL_String fileName(path.c_str()), directory(path.c_str());
+          directory.remove_filepart();
+          loadModelCompletionHandler(fileName, directory);
+        },
+        [this](const std::string& folder) {
+          mLibrarySettings.modelsFolder = folder;
+          mLibrarySettings.Save();
+        });
+      pGraphics->AttachControl(modelPanel, kCtrlTagModelLibrary, "LIBRARY");
+      modelPanel->SetFolder(mLibrarySettings.modelsFolder);
+
+      auto* irPanel = new NAMLibraryPanelControl(
+        panelArea, "IRs", {".wav", ".nam"},
+        [loadCabCompletionHandler](const std::string& path) {
+          WDL_String fileName(path.c_str()), directory(path.c_str());
+          directory.remove_filepart();
+          loadCabCompletionHandler(fileName, directory);
+        },
+        [this](const std::string& folder) {
+          mLibrarySettings.irsFolder = folder;
+          mLibrarySettings.Save();
+        });
+      pGraphics->AttachControl(irPanel, kCtrlTagIRLibrary, "LIBRARY");
+      irPanel->SetFolder(mLibrarySettings.irsFolder);
+      modelPanel->Hide(true);
+      irPanel->Hide(true);
+    }
 
     pGraphics->ForAllControlsFunc([](IControl* pControl) {
       pControl->SetMouseEventsWhenDisabled(true);
@@ -546,6 +615,10 @@ void NeuralAmpModeler::OnUIOpen()
   }
 
   _UpdateControlsFromModel();
+
+  _NotifyLibraryPanels(kMsgTagLoadedModel, modelPath);
+  _NotifyLibraryPanels(kMsgTagLoadedCab, cabPath);
+  _LayoutLibraryPanels();
 }
 
 void NeuralAmpModeler::OnParamChange(int paramIdx)
@@ -628,6 +701,66 @@ void NeuralAmpModeler::_LayoutKnobs()
   pGraphics->SetAllControlsDirty();
 }
 
+void NeuralAmpModeler::_NotifyLibraryPanels(int msgTag, const WDL_String& path)
+{
+  auto* pGraphics = GetUI();
+  if (pGraphics == nullptr)
+    return;
+  const int ctrlTag = msgTag == kMsgTagLoadedModel ? kCtrlTagModelLibrary : kCtrlTagIRLibrary;
+  if (auto* pPanel = pGraphics->GetControlWithTag(ctrlTag))
+    static_cast<NAMLibraryPanelControl*>(pPanel)->SetCurrentFile(path.Get());
+}
+
+void NeuralAmpModeler::_LayoutLibraryPanels()
+{
+  auto* pGraphics = GetUI();
+  if (pGraphics == nullptr)
+    return;
+  auto* pModelPanel = pGraphics->GetControlWithTag(kCtrlTagModelLibrary);
+  auto* pIRPanel = pGraphics->GetControlWithTag(kCtrlTagIRLibrary);
+  if (pModelPanel == nullptr || pIRPanel == nullptr)
+    return;
+
+  const bool showModels = mLibrarySettings.showModels;
+  const bool showIRs = mLibrarySettings.showIRs;
+  const float panelW = NAM_LIBRARY_PANEL_WIDTH;
+  const float h = static_cast<float>(PLUG_HEIGHT);
+
+  // Left to right: IR panel, Model panel, main UI
+  float x = 0.0f;
+  if (showIRs)
+  {
+    pIRPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
+    x += panelW;
+  }
+  if (showModels)
+  {
+    pModelPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
+    x += panelW;
+  }
+  pIRPanel->Hide(!showIRs);
+  pModelPanel->Hide(!showModels);
+
+  const float newOffset = x;
+  const int newWidth = static_cast<int>(newOffset) + PLUG_WIDTH;
+  if (pGraphics->Width() != newWidth || pGraphics->Height() != PLUG_HEIGHT)
+    pGraphics->Resize(newWidth, PLUG_HEIGHT, pGraphics->GetDrawScale());
+
+  // Shift every main-UI control (everything except the panels) by the change in offset
+  const float dx = newOffset - mMainUIOffsetX;
+  if (dx != 0.0f)
+  {
+    pGraphics->ForAllControlsFunc([dx](IControl* pControl) {
+      if (std::strcmp(pControl->GetGroup(), "LIBRARY") == 0)
+        return;
+      pControl->SetTargetAndDrawRECTs(pControl->GetRECT().GetTranslated(dx, 0.0f));
+    });
+    mKnobsArea = mKnobsArea.GetTranslated(dx, 0.0f);
+    mMainUIOffsetX = newOffset;
+  }
+  pGraphics->SetAllControlsDirty();
+}
+
 bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
 {
   switch (msgTag)
@@ -639,6 +772,7 @@ bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const vo
       superseded = std::move(mStagedModel);
       mNAMPath.Set("");
       mShouldRemoveModel = true;
+      _NotifyLibraryPanels(kMsgTagLoadedModel, WDL_String());
       return true;
     }
     case kMsgTagClearCab:
@@ -648,6 +782,7 @@ bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const vo
       superseded = std::exchange(mStagedCab, {});
       mCabPath.Set("");
       mShouldRemoveCab = true;
+      _NotifyLibraryPanels(kMsgTagLoadedCab, WDL_String());
       return true;
     }
     case kMsgTagHighlightColor:
@@ -857,6 +992,7 @@ std::string NeuralAmpModeler::_StageModel(const WDL_String& modelPath)
       std::swap(mStagedModel, staged);
     }
     SendControlMsgFromDelegate(kCtrlTagModelFileBrowser, kMsgTagLoadedModel, modelPath.GetLength(), modelPath.Get());
+    _NotifyLibraryPanels(kMsgTagLoadedModel, modelPath);
   }
   catch (const std::runtime_error& e)
   {
@@ -902,6 +1038,7 @@ std::string NeuralAmpModeler::_StageCab(const WDL_String& cabPath)
       std::swap(mStagedCab, staged);
     }
     SendControlMsgFromDelegate(kCtrlTagCabFileBrowser, kMsgTagLoadedCab, cabPath.GetLength(), cabPath.Get());
+    _NotifyLibraryPanels(kMsgTagLoadedCab, cabPath);
   }
   catch (const std::exception& error)
   {

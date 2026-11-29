@@ -1,0 +1,72 @@
+#pragma once
+
+// Library panel settings (chosen Model/IR folders and which panels are open), saved once per computer so the
+// standalone app and every plugin instance share them.
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+
+#include "wdlstring.h"
+#include "IPlugPaths.h"
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settings shared by every instance on this computer
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct NAMLibrarySettings
+{
+  std::string modelsFolder; // UTF-8
+  std::string irsFolder; // UTF-8
+  bool showModels = false;
+  bool showIRs = false;
+
+  static std::filesystem::path FilePath()
+  {
+    WDL_String base;
+    iplug::AppSupportPath(base, false); // %LOCALAPPDATA% on Windows, ~/Library/Application Support on macOS
+    return std::filesystem::u8path(base.Get()) / "NeuralAmpModeler" / "library.txt";
+  }
+
+  void Load()
+  {
+    std::ifstream file(FilePath());
+    if (!file.is_open())
+      return;
+    std::string line;
+    while (std::getline(file, line))
+    {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+      const auto eq = line.find('=');
+      if (eq == std::string::npos)
+        continue;
+      const std::string key = line.substr(0, eq);
+      const std::string value = line.substr(eq + 1);
+      if (key == "models_folder")
+        modelsFolder = value;
+      else if (key == "irs_folder")
+        irsFolder = value;
+      else if (key == "show_models")
+        showModels = value == "1";
+      else if (key == "show_irs")
+        showIRs = value == "1";
+    }
+  }
+
+  void Save() const
+  {
+    const auto path = FilePath();
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    std::ofstream file(path, std::ios::trunc);
+    if (!file.is_open())
+      return; // Not fatal: the settings just won't be remembered.
+    file << "models_folder=" << modelsFolder << "\n";
+    file << "irs_folder=" << irsFolder << "\n";
+    file << "show_models=" << (showModels ? "1" : "0") << "\n";
+    file << "show_irs=" << (showIRs ? "1" : "0") << "\n";
+  }
+};
+
