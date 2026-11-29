@@ -38,10 +38,8 @@ jobs:
     runs-on: ${{matrix.os}}
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest] # macOS builds removed: not tested
         include:
-          - os: macos-latest
-            build_dir: build-mac
           - os: windows-latest
             build_dir: build-win
 
@@ -62,37 +60,6 @@ jobs:
       run: |
         cd iPlug2/Dependencies
         ./download-prebuilt-libs.sh
-      shell: bash
-
-    - name: Get Archive Name macOS
-      id: mac_archivename_step
-      if: matrix.os == 'macOS-latest'
-      run: |
-        ARCHIVE_NAME=`python3 iPlug2/Scripts/get_archive_name.py ${{env.PROJECT_NAME}} mac full`
-        echo "archive_name=$ARCHIVE_NAME" >> $GITHUB_OUTPUT
-      shell: bash
-
-    - name: Build macOS
-      if: matrix.os == 'macOS-latest'
-      run: |
-        cd ${{env.PROJECT_NAME}}/scripts
-        ./makedist-mac.sh full installer
-      shell: bash
-
-    - name: Upload mac DSYMs release asset
-      if: matrix.os == 'macOS-latest'
-      env:
-        GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
-        TAG: ${{github.ref_name}}
-      run: gh release upload "$TAG" "${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.mac_archivename_step.outputs.archive_name}}-dSYMs.zip" --repo "$GITHUB_REPOSITORY" --clobber
-      shell: bash
-
-    - name: Upload mac dmg release asset
-      if: matrix.os == 'macOS-latest'
-      env:
-        GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
-        TAG: ${{github.ref_name}}
-      run: gh release upload "$TAG" "${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.mac_archivename_step.outputs.archive_name}}.dmg" --repo "$GITHUB_REPOSITORY" --clobber
       shell: bash
 
     - name: Add msbuild to PATH (Windows)
