@@ -69,6 +69,7 @@ enum ECtrlTags
   kCtrlTagSlimKnob,
   kCtrlTagModelLibrary,
   kCtrlTagIRLibrary,
+  kCtrlTagAudioSettingsPage,
   kNumCtrlTags
 };
 

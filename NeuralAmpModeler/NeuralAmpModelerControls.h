@@ -14,9 +14,6 @@
   #include <Shellapi.h>
 #endif
 
-#if defined(APP_API) && defined(OS_WIN)
-  #include "resources/resource.h" // ID_PREFERENCES: the standalone app's audio settings dialog
-#endif
 
 #define PLUG() static_cast<PLUG_CLASS_NAME*>(GetDelegate())
 #define NAM_KNOB_HEIGHT 120.0f
@@ -964,16 +961,18 @@ public:
     AddNamedChildControl(new AboutControl(aboutArea, leftStyle, leftText), mControlNames.about);
 
 #if defined(APP_API) && defined(OS_WIN)
-    // Standalone app only: open the audio device settings (driver, devices, channels, sample rate, buffer size).
-    // This replaces the File > Preferences menu, which was removed.
+    // Standalone app only: open the audio device settings page (driver, devices, channels, sample rate, buffer
+    // size). This replaces the File > Preferences dialog.
     {
       const auto audioButtonArea =
         IRECT(GetRECT().MW() - 90.0f, bottomArea.T - 34.0f, GetRECT().MW() + 90.0f, bottomArea.T - 10.0f);
       AddNamedChildControl(new NAMTextButtonControl(audioButtonArea, "Audio device settings...",
                                                     [this]() {
-                                                      if (HWND view = static_cast<HWND>(GetUI()->GetWindow()))
-                                                        PostMessage(GetAncestor(view, GA_ROOT), WM_COMMAND,
-                                                                    MAKEWPARAM(ID_PREFERENCES, 0), 0);
+                                                      if (auto* page = GetUI()->GetControlWithTag(kCtrlTagAudioSettingsPage))
+                                                      {
+                                                        page->Hide(false);
+                                                        GetUI()->SetAllControlsDirty();
+                                                      }
                                                     }),
                            mControlNames.audioSettings)
         ->SetTooltip("Driver, input/output devices and channels, sample rate, buffer size");

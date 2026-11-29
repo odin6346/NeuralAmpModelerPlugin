@@ -20,6 +20,7 @@
 
 #include "NeuralAmpModelerControls.h"
 #include "NAMLibrary.h"
+#include "NAMAudioSettings.h"
 
 using namespace iplug;
 using namespace igraphics;
@@ -307,6 +308,12 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
                                                  crossSVG, style, radioButtonStyle),
                       kCtrlTagSettingsBox)
       ->Hide(true);
+
+#if defined(APP_API) && defined(OS_WIN)
+    // Standalone app: audio device settings page, opened from the Settings page
+    pGraphics->AttachControl(new NAMAudioSettingsPageControl(b, backgroundBitmap, crossSVG), kCtrlTagAudioSettingsPage)
+      ->Hide(true);
+#endif
 
     const auto slimKnobArea = b.GetCentredInside(100.f, NAM_KNOB_HEIGHT + 24.f);
     pGraphics->AttachControl(new NAMSlimOverlayBackdropControl(b, hideSlimOverlay), kCtrlTagSlimOverlayBackdrop)
