@@ -6,6 +6,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write # create the draft release and upload its assets
+
 env:
   PROJECT_NAME: NeuralAmpModeler
 
@@ -13,24 +16,21 @@ jobs:
   create_release:
     name: Create release
     runs-on: ubuntu-latest
-    outputs:
-      upload_url: ${{steps.create_release.outputs.upload_url}}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: recursive
+          persist-credentials: false
 
-      - name: Create release
-        id: create_release
-        uses: actions/create-release@v1
+      # actions/create-release is archived and unmaintained; use the GitHub CLI that ships on the runner.
+      - name: Create draft release
         env:
-          GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-        with:
-          draft: true
-          tag_name: ${{github.ref}}
-          release_name: Release ${{github.ref}}
-          body_path: ${{env.PROJECT_NAME}}/installer/changelog.txt
+          GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+          TAG: ${{github.ref_name}}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Release $TAG" --notes-file "${{env.PROJECT_NAME}}/installer/changelog.txt"
+        shell: bash
 
   build:
     name: Build
@@ -47,9 +47,10 @@ jobs:
 
     steps:
     - name: Check out repository
-      uses: actions/checkout@v2
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         submodules: recursive
+        persist-credentials: false
 
     - name: Get VST3 SDK
       run: |
@@ -80,33 +81,27 @@ jobs:
 
     - name: Upload mac DSYMs release asset
       if: matrix.os == 'macOS-latest'
-      uses: actions/upload-release-asset@v1
       env:
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      with:
-        upload_url: ${{needs.create_release.outputs.upload_url}}
-        asset_path: ${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.mac_archivename_step.outputs.archive_name}}-dSYMs.zip
-        asset_name: ${{steps.mac_archivename_step.outputs.archive_name}}-dSYMs.zip
-        asset_content_type: application/zip
+        GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+        TAG: ${{github.ref_name}}
+      run: gh release upload "$TAG" "${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.mac_archivename_step.outputs.archive_name}}-dSYMs.zip" --repo "$GITHUB_REPOSITORY" --clobber
+      shell: bash
 
     - name: Upload mac dmg release asset
       if: matrix.os == 'macOS-latest'
-      uses: actions/upload-release-asset@v1
       env:
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      with:
-        upload_url: ${{needs.create_release.outputs.upload_url}}
-        asset_path: ${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.mac_archivename_step.outputs.archive_name}}.dmg
-        asset_name: ${{steps.mac_archivename_step.outputs.archive_name}}.dmg
-        asset_content_type: application/octet-stream
+        GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+        TAG: ${{github.ref_name}}
+      run: gh release upload "$TAG" "${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.mac_archivename_step.outputs.archive_name}}.dmg" --repo "$GITHUB_REPOSITORY" --clobber
+      shell: bash
 
     - name: Add msbuild to PATH (Windows)
       if: matrix.os == 'windows-latest'
-      uses: microsoft/setup-msbuild@v1.0.2
+      uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
 
     - name: Setup Python3
       if: matrix.os == 'windows-latest'
-      uses: actions/setup-python@v2
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.x'
         architecture: 'x64'
@@ -128,22 +123,16 @@ jobs:
 
     - name: Upload Windows pdb release asset
       if: matrix.os == 'windows-latest'
-      uses: actions/upload-release-asset@v1
       env:
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      with:
-        upload_url: ${{needs.create_release.outputs.upload_url}}
-        asset_path: ${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.win_archivename_step.outputs.archive_name}}-pdbs.zip
-        asset_name: ${{steps.win_archivename_step.outputs.archive_name}}-pdbs.zip
-        asset_content_type: application/zip
+        GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+        TAG: ${{github.ref_name}}
+      run: gh release upload "$TAG" "${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.win_archivename_step.outputs.archive_name}}-pdbs.zip" --repo "$GITHUB_REPOSITORY" --clobber
+      shell: bash
 
     - name: Upload Windows zip release asset
       if: matrix.os == 'windows-latest'
-      uses: actions/upload-release-asset@v1
       env:
-        GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      with:
-        upload_url: ${{needs.create_release.outputs.upload_url}}
-        asset_path: ${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.win_archivename_step.outputs.archive_name}}.zip
-        asset_name: ${{steps.win_archivename_step.outputs.archive_name}}.zip
-        asset_content_type: application/zip
+        GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+        TAG: ${{github.ref_name}}
+      run: gh release upload "$TAG" "${{env.PROJECT_NAME}}/${{matrix.build_dir}}/out/${{steps.win_archivename_step.outputs.archive_name}}.zip" --repo "$GITHUB_REPOSITORY" --clobber
+      shell: bash
