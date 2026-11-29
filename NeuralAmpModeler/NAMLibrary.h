@@ -67,9 +67,15 @@ public:
     g.DrawText(text, mLabel.c_str(), r);
   }
 
-  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  // Act on release, like a normal button. Acting on press breaks when the action opens a modal window:
+  // the window swallows the release and the UI keeps sending later clicks to this control.
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override { mPressed = true; }
+
+  void OnMouseUp(float x, float y, const IMouseMod& mod) override
   {
-    if (mOnClick)
+    const bool click = mPressed && mRECT.Contains(x, y);
+    mPressed = false;
+    if (click && mOnClick)
       mOnClick();
     SetDirty(false);
   }
@@ -78,6 +84,7 @@ private:
   std::string mLabel;
   std::function<bool()> mIsOn;
   std::function<void()> mOnClick;
+  bool mPressed = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -260,16 +267,18 @@ public:
 
   void OnMouseDown(float x, float y, const IMouseMod& mod) override
   {
+    // Header buttons act on release (see NAMLibraryToggleControl); list rows load on press.
     if (FolderButtonRect().Contains(x, y))
     {
-      ChooseFolder();
+      mPressedButton = kHoverFolderButton;
       return;
     }
     if (RefreshButtonRect().Contains(x, y))
     {
-      Rescan();
+      mPressedButton = kHoverRefreshButton;
       return;
     }
+    mPressedButton = kHoverNone;
     const int index = IndexAt(x, y);
     if (index >= 0 && mLoadFunc)
     {
@@ -277,6 +286,16 @@ public:
       mLoadFunc(mEntries[index].fullPath);
       SetDirty(false);
     }
+  }
+
+  void OnMouseUp(float x, float y, const IMouseMod& mod) override
+  {
+    const int pressed = mPressedButton;
+    mPressedButton = kHoverNone;
+    if (pressed == kHoverFolderButton && FolderButtonRect().Contains(x, y))
+      ChooseFolder();
+    else if (pressed == kHoverRefreshButton && RefreshButtonRect().Contains(x, y))
+      Rescan();
   }
 
   void OnMouseWheel(float x, float y, const IMouseMod& mod, float d) override
@@ -404,4 +423,5 @@ private:
   std::vector<Entry> mEntries;
   int mScrollRow = 0;
   int mHover = kHoverNone;
+  int mPressedButton = kHoverNone;
 };

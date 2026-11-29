@@ -14,6 +14,10 @@
   #include <Shellapi.h>
 #endif
 
+#if defined(APP_API) && defined(OS_WIN)
+  #include "resources/resource.h" // ID_PREFERENCES: the standalone app's audio settings dialog
+#endif
+
 #define PLUG() static_cast<PLUG_CLASS_NAME*>(GetDelegate())
 #define NAM_KNOB_HEIGHT 120.0f
 #define NAM_SWTICH_HEIGHT 50.0f
@@ -73,6 +77,45 @@ public:
 
     ISVGButtonControl::Draw(g);
   }
+};
+
+/// Text button that acts on release. (Acting on press breaks when the action opens a modal window: the window
+/// swallows the release and the UI keeps sending later clicks to this control.)
+class NAMTextButtonControl : public IControl
+{
+public:
+  NAMTextButtonControl(const IRECT& bounds, const char* label, std::function<void()> onClick)
+  : IControl(bounds)
+  , mLabel(label)
+  , mOnClick(std::move(onClick))
+  {
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    const IRECT r = mRECT.GetPadded(-1.0f);
+    if (mMouseIsOver)
+      g.FillRoundRect(PluginColors::MOUSEOVER, r, 3.0f);
+    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.8f), r, 3.0f);
+    const IText text(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center, EVAlign::Middle);
+    g.DrawText(text, mLabel.c_str(), r);
+  }
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override { mPressed = true; }
+
+  void OnMouseUp(float x, float y, const IMouseMod& mod) override
+  {
+    const bool click = mPressed && mRECT.Contains(x, y);
+    mPressed = false;
+    if (click && mOnClick)
+      mOnClick();
+    SetDirty(false);
+  }
+
+private:
+  std::string mLabel;
+  std::function<void()> mOnClick;
+  bool mPressed = false;
 };
 
 /// Full-window dim layer; click dismisses (used for Slim overlay).
@@ -920,6 +963,23 @@ public:
     AddNamedChildControl(new ModelInfoControl(modelInfoArea, leftStyle), mControlNames.modelInfo);
     AddNamedChildControl(new AboutControl(aboutArea, leftStyle, leftText), mControlNames.about);
 
+#if defined(APP_API) && defined(OS_WIN)
+    // Standalone app only: open the audio device settings (driver, devices, channels, sample rate, buffer size).
+    // This replaces the File > Preferences menu, which was removed.
+    {
+      const auto audioButtonArea =
+        IRECT(GetRECT().MW() - 90.0f, bottomArea.T - 34.0f, GetRECT().MW() + 90.0f, bottomArea.T - 10.0f);
+      AddNamedChildControl(new NAMTextButtonControl(audioButtonArea, "Audio device settings...",
+                                                    [this]() {
+                                                      if (HWND view = static_cast<HWND>(GetUI()->GetWindow()))
+                                                        PostMessage(GetAncestor(view, GA_ROOT), WM_COMMAND,
+                                                                    MAKEWPARAM(ID_PREFERENCES, 0), 0);
+                                                    }),
+                           mControlNames.audioSettings)
+        ->SetTooltip("Driver, input/output devices and channels, sample rate, buffer size");
+    }
+#endif
+
     auto closeAction = [&](IControl* pCaller) {
       static_cast<NAMSettingsPageControl*>(pCaller->GetParent())->HideAnimated(true);
     };
@@ -951,6 +1011,7 @@ private:
   struct ControlNames
   {
     const std::string about = "About";
+    const std::string audioSettings = "AudioSettings";
     const std::string bitmap = "Bitmap";
     const std::string calibrateInput = "CalibrateInput";
     const std::string close = "Close";
