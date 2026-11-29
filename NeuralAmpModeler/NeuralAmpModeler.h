@@ -140,6 +140,9 @@ private:
 
   // Update all controls that depend on a model
   void _UpdateControlsFromModel();
+  // Show only the knobs whose section is enabled (noise gate threshold, EQ knobs)
+  // and spread the visible ones evenly across the knob row.
+  void _LayoutKnobs();
 
   // Report latency and tail length to the host.
   void _UpdateLatencyAndTail();
@@ -163,6 +166,10 @@ private:
   double mInputGain = 1.0;
   double mOutputGain = 1.0;
   bool mCabEnabled = true;
+
+  // Knob row geometry, set in the layout function and used by _LayoutKnobs()
+  iplug::igraphics::IRECT mKnobsArea;
+  float mSingleKnobPad = 0.0f;
 
   // Noise gates
   dsp::noise_gate::Trigger mNoiseGateTrigger; // Mono input to the trigger

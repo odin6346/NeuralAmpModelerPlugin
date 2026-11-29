@@ -160,6 +160,8 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     const auto midKnobArea = knobsArea.GetGridCell(0, kToneMid, 1, numKnobs).GetPadded(-singleKnobPad);
     const auto trebleKnobArea = knobsArea.GetGridCell(0, kToneTreble, 1, numKnobs).GetPadded(-singleKnobPad);
     const auto outputKnobArea = knobsArea.GetGridCell(0, kOutputLevel, 1, numKnobs).GetPadded(-singleKnobPad);
+    mKnobsArea = knobsArea;
+    mSingleKnobPad = singleKnobPad;
 
     const auto ngToggleArea =
       noiseGateArea.GetVShifted(noiseGateArea.H()).SubRectVertical(2, 0).GetReducedFromTop(10.0f);
@@ -575,14 +577,55 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
 
     switch (paramIdx)
     {
-      case kNoiseGateActive: pGraphics->GetControlWithParamIdx(kNoiseGateThreshold)->SetDisabled(!active); break;
-      case kEQActive:
-        pGraphics->ForControlInGroup("EQ_KNOBS", [active](IControl* pControl) { pControl->SetDisabled(!active); });
-        break;
+      case kNoiseGateActive:
+      case kEQActive: _LayoutKnobs(); break;
       case kCabToggle: pGraphics->GetControlWithTag(kCtrlTagCabFileBrowser)->SetDisabled(!active); break;
       default: break;
     }
   }
+}
+
+void NeuralAmpModeler::_LayoutKnobs()
+{
+  auto* pGraphics = GetUI();
+  if (pGraphics == nullptr || mKnobsArea.Empty())
+    return;
+
+  const bool gateActive = GetParam(kNoiseGateActive)->Bool();
+  const bool eqActive = GetParam(kEQActive)->Bool();
+
+  // Knobs in left-to-right order, with whether each one is shown
+  const std::pair<int, bool> knobs[numKnobs] = {{kInputLevel, true}, {kNoiseGateThreshold, gateActive},
+                                                {kToneBass, eqActive},  {kToneMid, eqActive},
+                                                {kToneTreble, eqActive}, {kOutputLevel, true}};
+
+  int numVisible = 0;
+  for (const auto& knob : knobs)
+    numVisible += knob.second ? 1 : 0;
+
+  // Each knob keeps its normal width; the visible ones are spread evenly across the row.
+  const float cellWidth = mKnobsArea.W() / static_cast<float>(numKnobs);
+  const float spacing = mKnobsArea.W() / static_cast<float>(numVisible);
+  int slot = 0;
+  for (const auto& knob : knobs)
+  {
+    IControl* pControl = pGraphics->GetControlWithParamIdx(knob.first);
+    if (pControl == nullptr)
+      continue;
+    if (knob.second)
+    {
+      const float centre = mKnobsArea.L + spacing * (static_cast<float>(slot) + 0.5f);
+      const IRECT cell(centre - 0.5f * cellWidth, mKnobsArea.T, centre + 0.5f * cellWidth, mKnobsArea.B);
+      pControl->SetTargetAndDrawRECTs(cell.GetPadded(-mSingleKnobPad));
+      pControl->Hide(false);
+      slot++;
+    }
+    else
+    {
+      pControl->Hide(true);
+    }
+  }
+  pGraphics->SetAllControlsDirty();
 }
 
 bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
