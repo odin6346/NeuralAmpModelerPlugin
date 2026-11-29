@@ -20,6 +20,9 @@
 
 #include "NeuralAmpModelerControls.h"
 #include "NAMLibrary.h"
+#if defined(APP_API) && defined(OS_WIN)
+  #include "resources/resource.h" // ID_PREFERENCES
+#endif
 
 using namespace iplug;
 using namespace igraphics;
@@ -338,6 +341,19 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
             _LayoutLibraryPanels();
           }))
         ->SetTooltip("Show or hide the list of IRs in your IR folder");
+
+#if defined(APP_API) && defined(OS_WIN)
+      // The standalone app has no menu bar; this button opens its audio device settings dialog
+      // (same as the old File > Preferences menu item, still also on Ctrl+,).
+      pGraphics
+        ->AttachControl(new NAMLibraryToggleControl(
+          irsToggleArea.GetVShifted(toggleH + 4.0f), "AUDIO", []() { return false; },
+          [pGraphics]() {
+            if (HWND view = static_cast<HWND>(pGraphics->GetWindow()))
+              PostMessage(GetAncestor(view, GA_ROOT), WM_COMMAND, MAKEWPARAM(ID_PREFERENCES, 0), 0);
+          }))
+        ->SetTooltip("Audio device settings: driver, inputs/outputs, sample rate, buffer size");
+#endif
     }
 
     // Library panels. They live outside the main UI area (group "LIBRARY") and are positioned by
