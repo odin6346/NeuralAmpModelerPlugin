@@ -172,9 +172,18 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     mKnobsArea = knobsArea;
     mSingleKnobPad = singleKnobPad;
 
-    const auto ngToggleArea =
+    // One row of four switches under the knobs, spread evenly: Noise Gate, EQ, Models, IRs
+    const auto toggleRowCell =
       noiseGateArea.GetVShifted(noiseGateArea.H()).SubRectVertical(2, 0).GetReducedFromTop(10.0f);
-    const auto eqToggleArea = midKnobArea.GetVShifted(midKnobArea.H()).SubRectVertical(2, 0).GetReducedFromTop(10.0f);
+    auto toggleArea = [&](int i) {
+      const float centre = knobsArea.L + knobsArea.W() * (static_cast<float>(i) + 0.5f) / 4.0f;
+      return IRECT(centre - 0.5f * toggleRowCell.W(), toggleRowCell.T, centre + 0.5f * toggleRowCell.W(),
+                   toggleRowCell.B);
+    };
+    const auto ngToggleArea = toggleArea(0);
+    const auto eqToggleArea = toggleArea(1);
+    const auto modelsToggleArea = toggleArea(2);
+    const auto irsToggleArea = toggleArea(3);
 
     // Areas for model and cab
     const auto fileWidth = 200.0f;
@@ -228,7 +237,12 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     pGraphics->AttachBackground(BACKGROUND_FN);
     pGraphics->GetBackgroundControl()->SetTargetAndDrawRECTs(b);
     pGraphics->AttachControl(new IBitmapControl(b, linesBitmap));
-    pGraphics->AttachControl(new IVLabelControl(titleArea, "NEURAL AMP MODELER", titleStyle));
+#if defined(APP_API) && defined(OS_WIN)
+    // Standalone app has no title bar: drag the top strip to move the window. Attached early so every other
+    // control in that strip (gear, window buttons) takes the click first.
+    pGraphics->AttachControl(new NAMWindowDragControl(b.GetFromTop(contentArea.T + titleHeight)));
+#endif
+    pGraphics->AttachControl(new IVLabelControl(titleArea, "NEURAL AMP MODELER", titleStyle))->SetIgnoreMouse(true); // drag the window through it
     pGraphics->AttachControl(new ISVGControl(modelIconArea, modelIconSVG));
 
 #ifdef NAM_PICK_DIRECTORY
@@ -322,30 +336,43 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
       ->AttachControl(new NAMKnobControl(slimKnobArea, kSlim, "Slim", style, knobBackgroundBitmap), kCtrlTagSlimKnob)
       ->Hide(true);
 
-    // Library panel toggle buttons, top-left of the main UI
+#if defined(APP_API) && defined(OS_WIN)
+    // Standalone app has no title bar: minimize and close buttons, top-left
     {
-      const float toggleW = 58.0f, toggleH = 18.0f;
-      const auto modelsToggleArea = IRECT(contentArea.L, contentArea.T, contentArea.L + toggleW, contentArea.T + toggleH);
-      const auto irsToggleArea = modelsToggleArea.GetVShifted(toggleH + 4.0f);
+      auto sysCommand = [pGraphics](WPARAM command) {
+        if (HWND view = static_cast<HWND>(pGraphics->GetWindow()))
+          PostMessage(GetAncestor(view, GA_ROOT), WM_SYSCOMMAND, command, 0);
+      };
+      const IRECT minimizeArea(contentArea.L, contentArea.T, contentArea.L + 22.0f, contentArea.T + 20.0f);
+      pGraphics->AttachControl(new NAMTextButtonControl(minimizeArea, "-", [sysCommand]() { sysCommand(SC_MINIMIZE); }))
+        ->SetTooltip("Minimize");
       pGraphics
-        ->AttachControl(new NAMLibraryToggleControl(
-          modelsToggleArea, "MODELS", [this]() { return mLibrarySettings.showModels; },
-          [this]() {
-            mLibrarySettings.showModels = !mLibrarySettings.showModels;
-            mLibrarySettings.Save();
-            _LayoutLibraryPanels();
-          }))
-        ->SetTooltip("Show or hide the list of models in your models folder");
-      pGraphics
-        ->AttachControl(new NAMLibraryToggleControl(
-          irsToggleArea, "IRs", [this]() { return mLibrarySettings.showIRs; },
-          [this]() {
-            mLibrarySettings.showIRs = !mLibrarySettings.showIRs;
-            mLibrarySettings.Save();
-            _LayoutLibraryPanels();
-          }))
-        ->SetTooltip("Show or hide the list of IRs in your IR folder");
+        ->AttachControl(new NAMTextButtonControl(minimizeArea.GetHShifted(26.0f), "x", [sysCommand]() { sysCommand(SC_CLOSE); }))
+        ->SetTooltip("Close");
     }
+#endif
+
+    // Library panel switches, on the same row as Noise Gate and EQ
+    pGraphics
+      ->AttachControl(new NAMSwitchControl(
+        modelsToggleArea,
+        [this](IControl* pCaller) {
+          mLibrarySettings.showModels = pCaller->GetValue() > 0.5;
+          mLibrarySettings.Save();
+          _LayoutLibraryPanels();
+        },
+        mLibrarySettings.showModels, "Models", style, switchHandleBitmap))
+      ->SetTooltip("Show or hide the list of models in your models folder");
+    pGraphics
+      ->AttachControl(new NAMSwitchControl(
+        irsToggleArea,
+        [this](IControl* pCaller) {
+          mLibrarySettings.showIRs = pCaller->GetValue() > 0.5;
+          mLibrarySettings.Save();
+          _LayoutLibraryPanels();
+        },
+        mLibrarySettings.showIRs, "IRs", style, switchHandleBitmap))
+      ->SetTooltip("Show or hide the list of IRs in your IR folder");
 
     // Library panels. They live outside the main UI area (group "LIBRARY") and are positioned by
     // _LayoutLibraryPanels(), which runs when the UI opens.
@@ -527,6 +554,7 @@ void NeuralAmpModeler::OnIdle()
 {
   mInputSender.TransmitData(*this);
   mOutputSender.TransmitData(*this);
+  _ApplyWindowShape(); // no-op unless the window size changed
   _ApplySlimParamToLoadedNAMs();
 
   if (mNewModelLoadedInDSP)
@@ -733,23 +761,23 @@ void NeuralAmpModeler::_LayoutLibraryPanels()
   const float panelW = NAM_LIBRARY_PANEL_WIDTH;
   const float h = static_cast<float>(PLUG_HEIGHT);
 
-  // Left to right: IR panel, Model panel, main UI
-  float x = 0.0f;
-  if (showIRs)
-  {
-    pIRPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
-    x += panelW;
-  }
+  // Left to right: main UI, Model panel, IR panel
+  float x = static_cast<float>(PLUG_WIDTH);
   if (showModels)
   {
     pModelPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
     x += panelW;
   }
+  if (showIRs)
+  {
+    pIRPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
+    x += panelW;
+  }
   pIRPanel->Hide(!showIRs);
   pModelPanel->Hide(!showModels);
 
-  const float newOffset = x;
-  const int newWidth = static_cast<int>(newOffset) + PLUG_WIDTH;
+  const float newOffset = 0.0f; // the main UI stays at the left
+  const int newWidth = static_cast<int>(x);
   if (pGraphics->Width() != newWidth || pGraphics->Height() != PLUG_HEIGHT)
     pGraphics->Resize(newWidth, PLUG_HEIGHT, pGraphics->GetDrawScale());
 
@@ -766,6 +794,43 @@ void NeuralAmpModeler::_LayoutLibraryPanels()
     mMainUIOffsetX = newOffset;
   }
   pGraphics->SetAllControlsDirty();
+  _ApplyWindowShape();
+}
+
+void NeuralAmpModeler::_ApplyWindowShape()
+{
+#if defined(APP_API) && defined(OS_WIN)
+  // Standalone app has no title bar: clip the window to the main panel's rounded outline from the background
+  // image (panel edge ~11 px in from the sides, 13 px from the top and bottom, corner radius ~36 px), extended
+  // to the right over any open library panels.
+  auto* pGraphics = GetUI();
+  if (pGraphics == nullptr)
+    return;
+  HWND view = static_cast<HWND>(pGraphics->GetWindow());
+  if (view == nullptr)
+    return;
+  HWND root = GetAncestor(view, GA_ROOT);
+  RECT client;
+  if (!GetClientRect(root, &client) || pGraphics->Width() <= 0)
+    return;
+  const int widthPx = client.right - client.left;
+  const int heightPx = client.bottom - client.top;
+  if (widthPx == mWindowShapeWidth && heightPx == mWindowShapeHeight)
+    return;
+  mWindowShapeWidth = widthPx;
+  mWindowShapeHeight = heightPx;
+
+  const float s = static_cast<float>(widthPx) / static_cast<float>(pGraphics->Width());
+  auto px = [s](float v) { return static_cast<int>(std::lround(v * s)); };
+  const int left = px(11.0f), top = px(13.0f);
+  const int right = widthPx - px(11.0f), bottom = heightPx - px(13.0f);
+  const int diameter = px(72.0f);
+  if (HRGN region = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter))
+  {
+    if (SetWindowRgn(root, region, TRUE) == 0)
+      DeleteObject(region); // on success Windows owns the region
+  }
+#endif
 }
 
 bool NeuralAmpModeler::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)

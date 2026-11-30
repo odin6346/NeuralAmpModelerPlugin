@@ -115,6 +115,32 @@ private:
   bool mPressed = false;
 };
 
+#if defined(APP_API) && defined(OS_WIN)
+/// Standalone app (no title bar): dragging this area moves the window.
+class NAMWindowDragControl : public IControl
+{
+public:
+  NAMWindowDragControl(const IRECT& bounds)
+  : IControl(bounds)
+  {
+  }
+
+  void Draw(IGraphics& g) override {}
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  {
+    HWND view = static_cast<HWND>(GetUI()->GetWindow());
+    if (view == nullptr)
+      return;
+    // Hand the drag to Windows' own window-move loop. Release our capture first so the UI doesn't wait for a
+    // mouse-up that the move loop consumes.
+    GetUI()->ReleaseMouseCapture();
+    ::ReleaseCapture();
+    SendMessage(GetAncestor(view, GA_ROOT), WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  }
+};
+#endif
+
 /// Full-window dim layer; click dismisses (used for Slim overlay).
 class NAMSlimOverlayBackdropControl : public IControl
 {
@@ -183,6 +209,24 @@ public:
                            .WithFrameThickness(0.5f)
                            .WithWidgetFrac(0.5f)
                            .WithLabelOrientation(EOrientation::South))
+  , IBitmapBase(bitmap)
+  {
+  }
+
+  // A switch that isn't a plugin parameter (e.g. showing a panel). actionFunc runs when it's toggled.
+  NAMSwitchControl(const IRECT& bounds, IActionFunction actionFunc, bool initiallyOn, const char* label,
+                   const IVStyle& style, IBitmap bitmap)
+  : IVSlideSwitchControl(bounds, actionFunc, label,
+                         style.WithRoundness(0.666f)
+                           .WithShowValue(false)
+                           .WithEmboss(true)
+                           .WithShadowOffset(1.5f)
+                           .WithDrawShadows(false)
+                           .WithColor(kFR, COLOR_BLACK)
+                           .WithFrameThickness(0.5f)
+                           .WithWidgetFrac(0.5f)
+                           .WithLabelOrientation(EOrientation::South),
+                         false, EDirection::Horizontal, 2, initiallyOn ? 1 : 0)
   , IBitmapBase(bitmap)
   {
   }

@@ -188,9 +188,9 @@ public:
 
   void Draw(IGraphics& g) override
   {
-    // Background and divider on the right edge
+    // Background and divider on the left edge (panels sit to the right of the main UI)
     g.FillRect(PluginColors::NAM_1, mRECT);
-    g.DrawLine(PluginColors::NAM_THEMECOLOR.WithOpacity(0.4f), mRECT.R - 0.5f, mRECT.T, mRECT.R - 0.5f, mRECT.B);
+    g.DrawLine(PluginColors::NAM_THEMECOLOR.WithOpacity(0.4f), mRECT.L + 0.5f, mRECT.T, mRECT.L + 0.5f, mRECT.B);
 
     // Header: title, folder name, and the "Folder..." / refresh buttons
     const IText titleText(DEFAULT_TEXT_SIZE + 3.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near,
@@ -329,8 +329,8 @@ private:
     std::string fullPath;
   };
 
-  static constexpr float kPad = 10.0f;
-  static constexpr float kHeaderHeight = 64.0f;
+  static constexpr float kPad = 16.0f; // keeps content clear of the standalone window's rounded edge
+  static constexpr float kHeaderHeight = 70.0f;
   static constexpr float kRowHeight = 20.0f;
   static constexpr float kScrollBarWidth = 5.0f;
   static constexpr size_t kMaxEntries = 20000;
@@ -346,7 +346,10 @@ private:
     return HeaderRect().GetPadded(-kPad).GetFromTop(20.0f).GetFromRight(62.0f).GetTranslated(-58.0f, 0.0f);
   }
   IRECT RefreshButtonRect() const { return HeaderRect().GetPadded(-kPad).GetFromTop(20.0f).GetFromRight(54.0f); }
-  IRECT ListRect() const { return mRECT.GetReducedFromTop(kHeaderHeight + 4.0f).GetReducedFromBottom(kPad); }
+  IRECT ListRect() const
+  {
+    return mRECT.GetReducedFromTop(kHeaderHeight + 4.0f).GetReducedFromBottom(kPad).GetHPadded(-kPad * 0.5f).GetReducedFromRight(kPad * 0.5f);
+  }
   int VisibleRows() const { return std::max(1, static_cast<int>(ListRect().H() / kRowHeight)); }
   IRECT RowRect(int row) const
   {

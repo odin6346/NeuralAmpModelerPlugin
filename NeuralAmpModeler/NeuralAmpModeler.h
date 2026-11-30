@@ -152,6 +152,8 @@ private:
   void _LayoutLibraryPanels();
   // Tell the library panels which files are loaded so they can highlight them
   void _NotifyLibraryPanels(int msgTag, const WDL_String& path);
+  // Standalone Windows app: round the frameless window's corners to match the main panel
+  void _ApplyWindowShape();
 
   // Report latency and tail length to the host.
   void _UpdateLatencyAndTail();
@@ -184,6 +186,9 @@ private:
   NAMLibrarySettings mLibrarySettings;
   // How far the main UI is currently shifted right to make room for the panels
   float mMainUIOffsetX = 0.0f;
+  // Window size the current window shape was made for (standalone Windows app)
+  int mWindowShapeWidth = 0;
+  int mWindowShapeHeight = 0;
 
   // Noise gates
   dsp::noise_gate::Trigger mNoiseGateTrigger; // Mono input to the trigger
