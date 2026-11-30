@@ -187,8 +187,7 @@ private:
   // How far the main UI is currently shifted right to make room for the panels
   float mMainUIOffsetX = 0.0f;
   // Window size the current window shape was made for (standalone Windows app)
-  int mWindowShapeWidth = 0;
-  int mWindowShapeHeight = 0;
+  bool mWindowShapeApplied = false;
 
   // Noise gates
   dsp::noise_gate::Trigger mNoiseGateTrigger; // Mono input to the trigger

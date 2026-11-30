@@ -231,6 +231,19 @@ public:
   {
   }
 
+  // A click sets the new value and tells the plugin before the slide animation is started. If anything redraws
+  // the switch in between (e.g. the knob row re-laying out when Noise Gate/EQ changes), the base class would snap
+  // the handle to the new end and then animate it back and forth. Don't move the handle until the animation starts.
+  void SetDirty(bool triggerAction, int valIdx = kNoValIdx) override
+  {
+    if (mMouseDown && !triggerAction && !GetAnimationFunction())
+    {
+      IVSwitchControl::SetDirty(triggerAction, valIdx);
+      return;
+    }
+    IVSlideSwitchControl::SetDirty(triggerAction, valIdx);
+  }
+
   void DrawWidget(IGraphics& g) override
   {
     DrawTrack(g, mWidgetBounds);

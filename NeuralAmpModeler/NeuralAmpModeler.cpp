@@ -22,6 +22,11 @@
 #include "NAMLibrary.h"
 #include "NAMAudioSettings.h"
 
+#if defined(APP_API) && defined(OS_WIN)
+  #include <dwmapi.h>
+  #pragma comment(lib, "dwmapi.lib")
+#endif
+
 using namespace iplug;
 using namespace igraphics;
 
@@ -555,7 +560,7 @@ void NeuralAmpModeler::OnIdle()
 {
   mInputSender.TransmitData(*this);
   mOutputSender.TransmitData(*this);
-  _ApplyWindowShape(); // no-op unless the window size changed
+  _ApplyWindowShape(); // no-op once the window is frameless and rounded
   _ApplySlimParamToLoadedNAMs();
 
   if (mNewModelLoadedInDSP)
@@ -780,7 +785,25 @@ void NeuralAmpModeler::_LayoutLibraryPanels()
   const float newOffset = 0.0f; // the main UI stays at the left
   const int newWidth = static_cast<int>(x);
   if (pGraphics->Width() != newWidth || pGraphics->Height() != PLUG_HEIGHT)
+  {
+#if defined(APP_API) && defined(OS_WIN)
+    // Resizing happens in several steps (dialog, then the OpenGL view, then a redraw). Suspend painting of the
+    // window until all of them are done and repaint once, so the window doesn't flash while a panel opens/closes.
+    HWND root = nullptr;
+    if (HWND view = static_cast<HWND>(pGraphics->GetWindow()))
+      root = GetAncestor(view, GA_ROOT);
+    if (root != nullptr)
+      SendMessage(root, WM_SETREDRAW, FALSE, 0);
+#endif
     pGraphics->Resize(newWidth, PLUG_HEIGHT, pGraphics->GetDrawScale());
+#if defined(APP_API) && defined(OS_WIN)
+    if (root != nullptr)
+    {
+      SendMessage(root, WM_SETREDRAW, TRUE, 0);
+      RedrawWindow(root, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    }
+#endif
+  }
 
   // Shift every main-UI control (everything except the panels) by the change in offset
   const float dx = newOffset - mMainUIOffsetX;
@@ -801,9 +824,7 @@ void NeuralAmpModeler::_LayoutLibraryPanels()
 void NeuralAmpModeler::_ApplyWindowShape()
 {
 #if defined(APP_API) && defined(OS_WIN)
-  // Standalone app has no title bar: clip the window to the main panel's rounded outline from the background
-  // image (panel edge ~11 px in from the sides, 13 px from the top and bottom, corner radius ~36 px), extended
-  // to the right over any open library panels.
+  // Standalone app has no title bar; the window corners are rounded by Windows (see below).
   auto* pGraphics = GetUI();
   if (pGraphics == nullptr)
     return;
@@ -828,35 +849,19 @@ void NeuralAmpModeler::_ApplyWindowShape()
     SetWindowLongPtr(root, GWL_EXSTYLE, exStyle & ~frameExStyles);
     SetWindowPos(root, nullptr, clientOrigin.x, clientOrigin.y, clientRect.right - clientRect.left,
                  clientRect.bottom - clientRect.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    mWindowShapeWidth = mWindowShapeHeight = 0; // re-apply the region below
+    mWindowShapeApplied = false; // re-apply the corner preference below
   }
 
-  RECT client;
-  if (!GetClientRect(root, &client) || pGraphics->Width() <= 0)
-    return;
-  const int widthPx = client.right - client.left;
-  const int heightPx = client.bottom - client.top;
-  if (widthPx == mWindowShapeWidth && heightPx == mWindowShapeHeight)
-    return;
-  mWindowShapeWidth = widthPx;
-  mWindowShapeHeight = heightPx;
-
-  const float s = static_cast<float>(widthPx) / static_cast<float>(pGraphics->Width());
-  auto px = [s](float v) { return static_cast<int>(std::lround(v * s)); };
-  const int left = px(11.0f), top = px(13.0f);
-  const int right = widthPx - px(11.0f), bottom = heightPx - px(13.0f);
-  const int diameter = px(72.0f);
-  // Window regions are in window coordinates; offset by where the client area starts inside the window.
-  RECT windowRect;
-  POINT clientOrigin{0, 0};
-  GetWindowRect(root, &windowRect);
-  ClientToScreen(root, &clientOrigin);
-  const int dx = clientOrigin.x - windowRect.left, dy = clientOrigin.y - windowRect.top;
-  if (HRGN region =
-        CreateRoundRectRgn(dx + left, dy + top, dx + right + 1, dy + bottom + 1, diameter, diameter))
+  // Rounded corners: let Windows 11 draw them. DWM antialiases the corners and adds the standard thin border and
+  // shadow, which a window region (SetWindowRgn) can't do: a region clips pixels on/off, so large corners look
+  // jagged. The radius is the system's (about 8 px). On Windows 10 the call is ignored and corners stay square.
+  if (!mWindowShapeApplied)
   {
-    if (SetWindowRgn(root, region, TRUE) == 0)
-      DeleteObject(region); // on success Windows owns the region
+    mWindowShapeApplied = true;
+    SetWindowRgn(root, nullptr, TRUE); // no clipping region; DWM only rounds windows without one
+    const DWORD kDwmWindowCornerPreference = 33; // DWMWA_WINDOW_CORNER_PREFERENCE (Windows 11 SDK)
+    const int kDwmCornerRound = 2; // DWMWCP_ROUND
+    DwmSetWindowAttribute(root, kDwmWindowCornerPreference, &kDwmCornerRound, sizeof(kDwmCornerRound));
   }
 #endif
 }
