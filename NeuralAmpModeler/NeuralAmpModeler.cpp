@@ -292,6 +292,28 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     pGraphics->AttachControl(
       new NAMSwitchControl(ngToggleArea, kNoiseGateActive, "Noise Gate", style, switchHandleBitmap));
     pGraphics->AttachControl(new NAMSwitchControl(eqToggleArea, kEQActive, "EQ", style, switchHandleBitmap));
+    // Library panel switches, on the same row as Noise Gate and EQ. Attached here, with the main controls, so
+    // the Settings and Audio pages (attached later) cover them.
+    pGraphics
+      ->AttachControl(new NAMSwitchControl(
+        modelsToggleArea,
+        [this](IControl* pCaller) {
+          mLibrarySettings.showModels = pCaller->GetValue() > 0.5;
+          mLibrarySettings.Save();
+          _LayoutLibraryPanels();
+        },
+        mLibrarySettings.showModels, "Models", style, switchHandleBitmap))
+      ->SetTooltip("Show or hide the list of models in your models folder");
+    pGraphics
+      ->AttachControl(new NAMSwitchControl(
+        irsToggleArea,
+        [this](IControl* pCaller) {
+          mLibrarySettings.showIRs = pCaller->GetValue() > 0.5;
+          mLibrarySettings.Save();
+          _LayoutLibraryPanels();
+        },
+        mLibrarySettings.showIRs, "IRs", style, switchHandleBitmap))
+      ->SetTooltip("Show or hide the list of IRs in your IR folder");
 
     // The knobs
     pGraphics->AttachControl(new NAMKnobControl(inputKnobArea, kInputLevel, "", style, knobBackgroundBitmap));
@@ -352,27 +374,6 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     }
 #endif
 
-    // Library panel switches, on the same row as Noise Gate and EQ
-    pGraphics
-      ->AttachControl(new NAMSwitchControl(
-        modelsToggleArea,
-        [this](IControl* pCaller) {
-          mLibrarySettings.showModels = pCaller->GetValue() > 0.5;
-          mLibrarySettings.Save();
-          _LayoutLibraryPanels();
-        },
-        mLibrarySettings.showModels, "Models", style, switchHandleBitmap))
-      ->SetTooltip("Show or hide the list of models in your models folder");
-    pGraphics
-      ->AttachControl(new NAMSwitchControl(
-        irsToggleArea,
-        [this](IControl* pCaller) {
-          mLibrarySettings.showIRs = pCaller->GetValue() > 0.5;
-          mLibrarySettings.Save();
-          _LayoutLibraryPanels();
-        },
-        mLibrarySettings.showIRs, "IRs", style, switchHandleBitmap))
-      ->SetTooltip("Show or hide the list of IRs in your IR folder");
 
     // Library panels. They live outside the main UI area (group "LIBRARY") and are positioned by
     // _LayoutLibraryPanels(), which runs when the UI opens.
@@ -810,6 +811,26 @@ void NeuralAmpModeler::_ApplyWindowShape()
   if (view == nullptr)
     return;
   HWND root = GetAncestor(view, GA_ROOT);
+
+  // Remove the title bar and border. (Done at run time: the dialog template alone doesn't reliably drop the
+  // caption.) Keep the client area where it is on screen.
+  const LONG_PTR frameStyles = WS_CAPTION | WS_THICKFRAME | WS_DLGFRAME | WS_BORDER;
+  const LONG_PTR frameExStyles = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+  const LONG_PTR style = GetWindowLongPtr(root, GWL_STYLE);
+  const LONG_PTR exStyle = GetWindowLongPtr(root, GWL_EXSTYLE);
+  if ((style & frameStyles) != 0 || (exStyle & frameExStyles) != 0)
+  {
+    RECT clientRect;
+    POINT clientOrigin{0, 0};
+    GetClientRect(root, &clientRect);
+    ClientToScreen(root, &clientOrigin);
+    SetWindowLongPtr(root, GWL_STYLE, style & ~frameStyles);
+    SetWindowLongPtr(root, GWL_EXSTYLE, exStyle & ~frameExStyles);
+    SetWindowPos(root, nullptr, clientOrigin.x, clientOrigin.y, clientRect.right - clientRect.left,
+                 clientRect.bottom - clientRect.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    mWindowShapeWidth = mWindowShapeHeight = 0; // re-apply the region below
+  }
+
   RECT client;
   if (!GetClientRect(root, &client) || pGraphics->Width() <= 0)
     return;
@@ -825,7 +846,14 @@ void NeuralAmpModeler::_ApplyWindowShape()
   const int left = px(11.0f), top = px(13.0f);
   const int right = widthPx - px(11.0f), bottom = heightPx - px(13.0f);
   const int diameter = px(72.0f);
-  if (HRGN region = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter))
+  // Window regions are in window coordinates; offset by where the client area starts inside the window.
+  RECT windowRect;
+  POINT clientOrigin{0, 0};
+  GetWindowRect(root, &windowRect);
+  ClientToScreen(root, &clientOrigin);
+  const int dx = clientOrigin.x - windowRect.left, dy = clientOrigin.y - windowRect.top;
+  if (HRGN region =
+        CreateRoundRectRgn(dx + left, dy + top, dx + right + 1, dy + bottom + 1, diameter, diameter))
   {
     if (SetWindowRgn(root, region, TRUE) == 0)
       DeleteObject(region); // on success Windows owns the region
