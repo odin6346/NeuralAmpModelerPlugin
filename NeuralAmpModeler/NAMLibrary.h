@@ -1,14 +1,16 @@
 #pragma once
 
 // Model and IR library panels: a scrollable list of every file in a user-chosen folder (and its subfolders),
-// shown beside the main UI. Clicking an entry loads it. The chosen folders and which panels are open are saved
+// shown beside the main UI. Clicking an entry loads it. Favorites are listed first. The chosen folders and which panels are open are saved
 // once per computer, so every instance of the plugin and the standalone app share them.
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -34,61 +36,37 @@ inline std::string NAMGenericPathToUtf8(const std::filesystem::path& path)
   return std::string(s.begin(), s.end());
 }
 
-// Width of one library panel, in UI units (same units as PLUG_WIDTH)
-#define NAM_LIBRARY_PANEL_WIDTH 240.0f
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Small text toggle button ("MODELS" / "IRs") on the main UI that opens and closes a panel
-// ---------------------------------------------------------------------------------------------------------------------
-
-class NAMLibraryToggleControl : public IControl
+// Folder name to show for a path, ignoring trailing separators ("D:\\Models\\" -> "Models")
+inline std::string NAMFolderDisplayName(const std::string& utf8Folder)
 {
-public:
-  NAMLibraryToggleControl(const IRECT& bounds, const char* label, std::function<bool()> isOn,
-                          std::function<void()> onClick)
-  : IControl(bounds)
-  , mLabel(label)
-  , mIsOn(std::move(isOn))
-  , mOnClick(std::move(onClick))
-  {
-  }
+  auto path = std::filesystem::u8path(utf8Folder);
+  if (!path.has_filename() && path.has_parent_path() && path.parent_path() != path)
+    path = path.parent_path();
+  auto name = NAMPathToUtf8(path.filename());
+  return name.empty() ? utf8Folder : name; // e.g. a drive root such as "D:\\"
+}
 
-  void Draw(IGraphics& g) override
-  {
-    const bool on = mIsOn && mIsOn();
-    const IRECT r = mRECT.GetPadded(-1.0f);
-    if (on)
-      g.FillRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.35f), r, 3.0f);
-    else if (mMouseIsOver)
-      g.FillRoundRect(PluginColors::MOUSEOVER, r, 3.0f);
-    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(on ? 1.0f : 0.6f), r, 3.0f);
-    const IText text(DEFAULT_TEXT_SIZE - 1.0f, PluginColors::NAM_THEMEFONTCOLOR.WithOpacity(on ? 1.0f : 0.75f),
-                     nullptr, EAlign::Center, EVAlign::Middle);
-    g.DrawText(text, mLabel.c_str(), r);
-  }
+inline std::string NAMToLower(std::string s)
+{
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
 
-  // Act on release, like a normal button. Acting on press breaks when the action opens a modal window:
-  // the window swallows the release and the UI keeps sending later clicks to this control.
-  void OnMouseDown(float x, float y, const IMouseMod& mod) override { mPressed = true; }
+inline bool NAMLessNoCase(const std::string& a, const std::string& b)
+{
+  return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) {
+    return std::tolower(x) < std::tolower(y);
+  });
+}
 
-  void OnMouseUp(float x, float y, const IMouseMod& mod) override
-  {
-    const bool click = mPressed && mRECT.Contains(x, y);
-    mPressed = false;
-    if (click && mOnClick)
-      mOnClick();
-    SetDirty(false);
-  }
-
-private:
-  std::string mLabel;
-  std::function<bool()> mIsOn;
-  std::function<void()> mOnClick;
-  bool mPressed = false;
-};
+// Width of one library panel, in UI units (same units as PLUG_WIDTH)
+#define NAM_LIBRARY_PANEL_WIDTH 260.0f
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The panel itself
+// The panel: drawn on the same background as the main UI. Files are grouped by subfolder (click a folder to fold it),
+// favorites (star on the right of a row) are listed first, and a search box filters the list.
+// Keys while the mouse is over the panel: Up/Down load the previous/next file, Page Up/Down and Home/End scroll.
 // ---------------------------------------------------------------------------------------------------------------------
 
 class NAMLibraryPanelControl : public IControl
@@ -96,17 +74,21 @@ class NAMLibraryPanelControl : public IControl
 public:
   using LoadFunc = std::function<void(const std::string& utf8Path)>;
   using FolderChangedFunc = std::function<void(const std::string& utf8Folder)>;
+  using FavoritesChangedFunc = std::function<void(const std::vector<std::string>& utf8Paths)>;
 
   // extensions: lower-case, with the dot, e.g. {".nam"} or {".wav", ".nam"}
-  NAMLibraryPanelControl(const IRECT& bounds, const char* title, std::vector<std::string> extensions,
-                         LoadFunc loadFunc, FolderChangedFunc folderChangedFunc)
+  NAMLibraryPanelControl(const IRECT& bounds, const char* title, const IBitmap& background,
+                         std::vector<std::string> extensions, LoadFunc loadFunc, FolderChangedFunc folderChangedFunc,
+                         FavoritesChangedFunc favoritesChangedFunc)
   : IControl(bounds)
   , mTitle(title)
+  , mBackground(background)
   , mExtensions(std::move(extensions))
   , mLoadFunc(std::move(loadFunc))
   , mFolderChangedFunc(std::move(folderChangedFunc))
+  , mFavoritesChangedFunc(std::move(favoritesChangedFunc))
   {
-    SetTooltip("Click a file to load it. Scroll with the mouse wheel.");
+    SetTooltip("Click a file to load it. Star it to keep it at the top. Up/Down keys load the previous/next file.");
   }
 
   void SetFolder(const std::string& utf8Folder)
@@ -115,30 +97,297 @@ public:
     Rescan();
   }
 
-  // Highlight the file that is currently loaded (full UTF-8 path, or empty for none)
+  void SetFavorites(const std::vector<std::string>& utf8Paths)
+  {
+    mFavorites = utf8Paths;
+    RebuildRows();
+  }
+
+  // Highlight the file that is currently loaded (full UTF-8 path, or empty for none), and scroll to it
   void SetCurrentFile(const std::string& utf8Path)
   {
     mCurrentFile = utf8Path;
+    ScrollToCurrentFile();
     SetDirty(false);
   }
 
   void Rescan()
   {
     mEntries.clear();
-    mScrollRow = 0;
     mScanError.clear();
-    if (mFolder.empty())
+    if (!mFolder.empty())
+      Scan();
+    RebuildRows();
+    ScrollToCurrentFile();
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    DrawBackground(g);
+
+    // Header: title, "Folder..." / "Refresh" buttons, folder name, search box
+    const IText titleText(14.0f, PluginColors::NAM_THEMEFONTCOLOR, "Michroma-Regular", EAlign::Near, EVAlign::Middle);
+    g.DrawText(titleText, mTitle.c_str(), TitleRect());
+    DrawButton(g, FolderButtonRect(), "Folder...", mHover == kHitFolderButton);
+    DrawButton(g, RefreshButtonRect(), "Refresh", mHover == kHitRefreshButton);
+
+    const IText folderText(12.0f, PluginColors::NAM_3, nullptr, EAlign::Near, EVAlign::Middle);
+    const std::string folderLabel = mFolder.empty() ? "No folder chosen" : NAMFolderDisplayName(mFolder);
+    g.DrawText(folderText, Ellipsize(g, folderText, folderLabel, FolderLabelRect().W()).c_str(), FolderLabelRect());
+
+    DrawSearchBox(g);
+
+    // List
+    const IRECT list = ListRect();
+    if (mRows.empty())
     {
-      SetDirty(false);
+      const IText hintText(13.0f, PluginColors::NAM_3, nullptr, EAlign::Center, EVAlign::Middle);
+      const char* hint = !mScanError.empty() ? mScanError.c_str()
+                         : mFolder.empty()   ? "Click \"Folder...\" to choose one"
+                         : !mFilter.empty()  ? "Nothing matches the search"
+                                             : "No matching files in this folder";
+      g.DrawText(hintText, hint, list.GetFromTop(kRowHeight * 2.0f));
       return;
     }
 
+    g.PathClipRegion(list);
+    const int visibleRows = VisibleRows();
+    for (int row = 0; row < visibleRows; ++row)
+    {
+      const int index = mScrollRow + row;
+      if (index >= static_cast<int>(mRows.size()))
+        break;
+      DrawRow(g, mRows[index], RowRect(row), index == mHover);
+    }
+    g.PathClipRegion();
+
+    DrawScrollBar(g);
+  }
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  {
+    // Header buttons and the search box act on release (opening a dialog on press leaves the mouse captured);
+    // list rows act on press.
+    mPressed = HitTest(x, y);
+    mDraggingThumb = false;
+    if (mPressed == kHitScrollBar)
+    {
+      const IRECT thumb = ThumbRect();
+      if (thumb.Contains(x, y))
+      {
+        mDraggingThumb = true;
+        mDragOffset = y - thumb.T;
+      }
+      else
+        ScrollTo(mScrollRow + (y < thumb.T ? -VisibleRows() : VisibleRows()));
+      return;
+    }
+    if (mPressed == kHitSearchClear)
+    {
+      SetFilter("");
+      return;
+    }
+    if (mPressed < 0)
+      return;
+
+    const Row& row = mRows[mPressed];
+    if (row.type == RowType::Folder)
+    {
+      if (mFilter.empty())
+      {
+        if (!mCollapsed.erase(row.folder))
+          mCollapsed.insert(row.folder);
+        RebuildRows();
+      }
+    }
+    else if (row.type == RowType::File)
+    {
+      if (StarRect(RowRect(mPressed - mScrollRow)).Contains(x, y))
+        ToggleFavorite(mEntries[row.entry].fullPath);
+      else
+        Load(row.entry);
+    }
+  }
+
+  void OnMouseUp(float x, float y, const IMouseMod& mod) override
+  {
+    const int pressed = mPressed;
+    mPressed = kHitNone;
+    mDraggingThumb = false;
+    if (pressed != HitTest(x, y))
+      return;
+    if (pressed == kHitFolderButton)
+      ChooseFolder();
+    else if (pressed == kHitRefreshButton)
+      Rescan();
+    else if (pressed == kHitSearch)
+    {
+      const IText entryText(13.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle, 0.0f,
+                            PluginColors::NAM_1, PluginColors::NAM_THEMEFONTCOLOR);
+      GetUI()->CreateTextEntry(*this, entryText, SearchRect().GetReducedFromLeft(20.0f).GetReducedFromRight(20.0f),
+                               mFilter.c_str());
+    }
+  }
+
+  void OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod& mod) override
+  {
+    if (!mDraggingThumb)
+      return;
+    const IRECT track = ScrollTrackRect();
+    const float thumbH = ThumbRect().H();
+    const float range = track.H() - thumbH;
+    if (range <= 0.0f)
+      return;
+    const float frac = std::clamp((y - mDragOffset - track.T) / range, 0.0f, 1.0f);
+    ScrollTo(static_cast<int>(std::lround(frac * MaxScrollRow())));
+  }
+
+  void OnMouseWheel(float x, float y, const IMouseMod& mod, float d) override
+  {
+    ScrollTo(mScrollRow + (d > 0.0f ? -3 : 3));
+    mHover = HitTest(x, y);
+  }
+
+  void OnMouseOver(float x, float y, const IMouseMod& mod) override
+  {
+    const int hover = HitTest(x, y);
+    if (hover != mHover || hover >= 0)
+    {
+      mHover = hover;
+      mHoverX = x;
+      SetDirty(false);
+    }
+    IControl::OnMouseOver(x, y, mod);
+  }
+
+  void OnMouseOut() override
+  {
+    mHover = kHitNone;
+    IControl::OnMouseOut();
+  }
+
+  bool OnKeyDown(float x, float y, const IKeyPress& key) override
+  {
+    switch (key.VK)
+    {
+      case kVK_UP: LoadNeighbour(-1); return true;
+      case kVK_DOWN: LoadNeighbour(1); return true;
+      case kVK_PRIOR: ScrollTo(mScrollRow - VisibleRows()); return true;
+      case kVK_NEXT: ScrollTo(mScrollRow + VisibleRows()); return true;
+      case kVK_HOME: ScrollTo(0); return true;
+      case kVK_END: ScrollTo(MaxScrollRow()); return true;
+      default: return false;
+    }
+  }
+
+  void OnTextEntryCompletion(const char* str, int valIdx) override { SetFilter(str != nullptr ? str : ""); }
+
+private:
+  enum class RowType
+  {
+    FavoritesHeader,
+    Folder,
+    File
+  };
+
+  struct Entry
+  {
+    std::string fullPath; // UTF-8
+    std::string folder; // relative to the chosen folder, "/"-separated; empty for files directly in it
+    std::string name; // file name without extension
+  };
+
+  struct Row
+  {
+    RowType type;
+    int entry = -1; // File rows
+    std::string folder; // Folder rows
+    int count = 0; // Folder rows: number of files
+    bool indented = false;
+  };
+
+  // Panel background: the main UI's background image, cut in two so its rounded bevel fits the panel width
+  static constexpr float kBevelX = 11.0f;
+  static constexpr float kBevelY = 13.0f;
+  static constexpr float kInset = 22.0f; // content inset from the panel edge (inside the bevel)
+  static constexpr float kRowHeight = 22.0f;
+  static constexpr float kScrollBarWidth = 6.0f;
+  static constexpr float kStarSize = 16.0f;
+  static constexpr size_t kMaxEntries = 20000;
+  static constexpr int kHitNone = -1;
+  static constexpr int kHitFolderButton = -2;
+  static constexpr int kHitRefreshButton = -3;
+  static constexpr int kHitSearch = -4;
+  static constexpr int kHitSearchClear = -5;
+  static constexpr int kHitScrollBar = -6;
+
+  // Layout ------------------------------------------------------------------------------------------------------------
+
+  IRECT ContentRect() const { return mRECT.GetPadded(-kInset); }
+  IRECT TitleRect() const { return ContentRect().GetFromTop(22.0f); }
+  IRECT RefreshButtonRect() const { return TitleRect().GetFromRight(56.0f).GetVPadded(-1.0f); }
+  IRECT FolderButtonRect() const { return RefreshButtonRect().GetTranslated(-60.0f, 0.0f); }
+  IRECT FolderLabelRect() const { return TitleRect().GetVShifted(22.0f).GetFromTop(16.0f); }
+  IRECT SearchRect() const { return ContentRect().GetReducedFromTop(44.0f).GetFromTop(24.0f); }
+  IRECT SearchClearRect() const { return SearchRect().GetFromRight(20.0f); }
+  IRECT ListRect() const { return ContentRect().GetReducedFromTop(76.0f).GetReducedFromBottom(-6.0f); }
+  IRECT ScrollTrackRect() const { return ListRect().GetFromRight(kScrollBarWidth); }
+  IRECT RowsRect() const
+  {
+    return MaxScrollRow() > 0 ? ListRect().GetReducedFromRight(kScrollBarWidth + 4.0f) : ListRect();
+  }
+  int VisibleRows() const { return std::max(1, static_cast<int>(ListRect().H() / kRowHeight)); }
+  int MaxScrollRow() const { return std::max(0, static_cast<int>(mRows.size()) - VisibleRows()); }
+  IRECT RowRect(int visibleRow) const
+  {
+    const IRECT rows = RowsRect();
+    const float t = rows.T + visibleRow * kRowHeight;
+    return IRECT(rows.L, t, rows.R, t + kRowHeight);
+  }
+  IRECT StarRect(const IRECT& rowRect) const { return rowRect.GetFromRight(kStarSize + 6.0f); }
+  IRECT ThumbRect() const
+  {
+    const IRECT track = ScrollTrackRect();
+    const int total = static_cast<int>(mRows.size());
+    const int visible = VisibleRows();
+    if (total <= visible)
+      return track;
+    const float thumbH = std::max(24.0f, track.H() * static_cast<float>(visible) / total);
+    const float t = track.T + (track.H() - thumbH) * (static_cast<float>(mScrollRow) / MaxScrollRow());
+    return IRECT(track.L, t, track.R, t + thumbH);
+  }
+
+  int HitTest(float x, float y) const
+  {
+    if (FolderButtonRect().Contains(x, y))
+      return kHitFolderButton;
+    if (RefreshButtonRect().Contains(x, y))
+      return kHitRefreshButton;
+    if (!mFilter.empty() && SearchClearRect().Contains(x, y))
+      return kHitSearchClear;
+    if (SearchRect().Contains(x, y))
+      return kHitSearch;
+    if (MaxScrollRow() > 0 && ScrollTrackRect().GetHPadded(2.0f).Contains(x, y))
+      return kHitScrollBar;
+    const IRECT rows = RowsRect();
+    if (!rows.Contains(x, y))
+      return kHitNone;
+    const int row = static_cast<int>((y - rows.T) / kRowHeight);
+    if (row >= VisibleRows())
+      return kHitNone;
+    const int index = mScrollRow + row;
+    return index < static_cast<int>(mRows.size()) ? index : kHitNone;
+  }
+
+  // Scanning and rows -------------------------------------------------------------------------------------------------
+
+  void Scan()
+  {
     const auto root = std::filesystem::u8path(mFolder);
     std::error_code error;
     if (!std::filesystem::is_directory(root, error))
     {
       mScanError = "Folder not found";
-      SetDirty(false);
       return;
     }
 
@@ -157,19 +406,16 @@ public:
         continue;
       }
       std::error_code fileError;
-      if (!it->is_regular_file(fileError))
-        continue;
-      if (!HasWantedExtension(path))
+      if (!it->is_regular_file(fileError) || !HasWantedExtension(path))
         continue;
 
       Entry entry;
       entry.fullPath = NAMPathToUtf8(path);
+      entry.name = NAMPathToUtf8(path.stem());
       std::error_code relError;
-      auto relative = std::filesystem::relative(path, root, relError);
-      if (relError)
-        relative = path.filename();
-      relative.replace_extension();
-      entry.label = NAMGenericPathToUtf8(relative); // "Subfolder/Model name"
+      const auto relative = std::filesystem::relative(path, root, relError);
+      if (!relError)
+        entry.folder = NAMGenericPathToUtf8(relative.parent_path());
       mEntries.push_back(std::move(entry));
       if (mEntries.size() >= kMaxEntries)
         break;
@@ -177,230 +423,163 @@ public:
     if (error && mEntries.empty())
       mScanError = "Could not read folder";
 
+    // Files directly in the chosen folder first, then by subfolder, then by name
     std::sort(mEntries.begin(), mEntries.end(), [](const Entry& a, const Entry& b) {
-      return std::lexicographical_compare(a.label.begin(), a.label.end(), b.label.begin(), b.label.end(),
-                                          [](unsigned char x, unsigned char y) {
-                                            return std::tolower(x) < std::tolower(y);
-                                          });
+      if (a.folder.empty() != b.folder.empty())
+        return a.folder.empty();
+      if (a.folder != b.folder)
+        return NAMLessNoCase(a.folder, b.folder);
+      return NAMLessNoCase(a.name, b.name);
     });
+  }
+
+  bool IsFavorite(const std::string& path) const
+  {
+    return std::find(mFavorites.begin(), mFavorites.end(), path) != mFavorites.end();
+  }
+
+  bool MatchesFilter(const Entry& entry, const std::string& lowerFilter) const
+  {
+    return lowerFilter.empty() || NAMToLower(entry.name).find(lowerFilter) != std::string::npos
+           || NAMToLower(entry.folder).find(lowerFilter) != std::string::npos;
+  }
+
+  void RebuildRows()
+  {
+    mRows.clear();
+    const std::string lowerFilter = NAMToLower(mFilter);
+    const bool filtering = !lowerFilter.empty();
+
+    // Favorites, in name order
+    std::vector<int> favorites;
+    for (int i = 0; i < static_cast<int>(mEntries.size()); ++i)
+      if (IsFavorite(mEntries[i].fullPath) && MatchesFilter(mEntries[i], lowerFilter))
+        favorites.push_back(i);
+    std::sort(favorites.begin(), favorites.end(),
+              [this](int a, int b) { return NAMLessNoCase(mEntries[a].name, mEntries[b].name); });
+    if (!favorites.empty())
+    {
+      mRows.push_back({RowType::FavoritesHeader});
+      for (int i : favorites)
+        mRows.push_back({RowType::File, i, {}, 0, true});
+    }
+
+    // Everything, grouped by folder (entries are already sorted by folder)
+    size_t i = 0;
+    while (i < mEntries.size())
+    {
+      const std::string& folder = mEntries[i].folder;
+      size_t groupEnd = i;
+      std::vector<int> matches;
+      while (groupEnd < mEntries.size() && mEntries[groupEnd].folder == folder)
+      {
+        if (MatchesFilter(mEntries[groupEnd], lowerFilter))
+          matches.push_back(static_cast<int>(groupEnd));
+        groupEnd++;
+      }
+      if (!matches.empty())
+      {
+        const bool hasHeader = !folder.empty();
+        if (hasHeader)
+          mRows.push_back({RowType::Folder, -1, folder, static_cast<int>(matches.size())});
+        if (!hasHeader || filtering || mCollapsed.count(folder) == 0)
+          for (int index : matches)
+            mRows.push_back({RowType::File, index, {}, 0, hasHeader});
+      }
+      i = groupEnd;
+    }
+
+    mScrollRow = std::clamp(mScrollRow, 0, MaxScrollRow());
+    mHover = kHitNone;
     SetDirty(false);
   }
 
-  void Draw(IGraphics& g) override
+  void SetFilter(const std::string& filter)
   {
-    // Background and divider on the left edge (panels sit to the right of the main UI)
-    g.FillRect(PluginColors::NAM_1, mRECT);
-    g.DrawLine(PluginColors::NAM_THEMECOLOR.WithOpacity(0.4f), mRECT.L + 0.5f, mRECT.T, mRECT.L + 0.5f, mRECT.B);
+    mFilter = filter;
+    mScrollRow = 0;
+    RebuildRows();
+    ScrollToCurrentFile();
+  }
 
-    // Header: title, folder name, and the "Folder..." / refresh buttons
-    const IText titleText(DEFAULT_TEXT_SIZE + 3.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near,
-                          EVAlign::Middle);
-    const IText smallText(DEFAULT_TEXT_SIZE - 2.0f, PluginColors::NAM_3, nullptr, EAlign::Near, EVAlign::Middle);
-    const IText buttonText(DEFAULT_TEXT_SIZE - 1.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center,
-                           EVAlign::Middle);
+  void ToggleFavorite(const std::string& path)
+  {
+    const auto it = std::find(mFavorites.begin(), mFavorites.end(), path);
+    if (it != mFavorites.end())
+      mFavorites.erase(it);
+    else
+      mFavorites.push_back(path);
+    if (mFavoritesChangedFunc)
+      mFavoritesChangedFunc(mFavorites);
+    RebuildRows();
+  }
 
-    g.DrawText(titleText, mTitle.c_str(), TitleRect());
-
-    DrawButton(g, FolderButtonRect(), "Folder...", buttonText, mHover == kHoverFolderButton);
-    DrawButton(g, RefreshButtonRect(), "Refresh", buttonText, mHover == kHoverRefreshButton);
-
-    {
-      std::string folderLabel;
-      if (mFolder.empty())
-        folderLabel = "No folder chosen";
-      else
-        folderLabel = NAMPathToUtf8(std::filesystem::u8path(mFolder).filename());
-      if (folderLabel.empty())
-        folderLabel = mFolder; // e.g. a drive root such as "D:\\"
-
-      g.PathClipRegion(FolderLabelRect());
-      g.DrawText(smallText, folderLabel.c_str(), FolderLabelRect());
-      g.PathClipRegion();
-    }
-
-    g.DrawLine(PluginColors::NAM_THEMECOLOR.WithOpacity(0.3f), mRECT.L + kPad, HeaderRect().B, mRECT.R - kPad,
-               HeaderRect().B);
-
-    // List
-    const IRECT list = ListRect();
-    const IText rowText(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle);
-    const IText hintText(DEFAULT_TEXT_SIZE - 1.0f, PluginColors::NAM_3, nullptr, EAlign::Center, EVAlign::Middle);
-
-    if (mEntries.empty())
-    {
-      const char* hint = !mScanError.empty() ? mScanError.c_str()
-                         : mFolder.empty()   ? "Click \"Folder...\" to choose one"
-                                             : "No matching files in this folder";
-      g.DrawText(hintText, hint, list.GetFromTop(kRowHeight * 2.0f));
+  void Load(int entryIndex)
+  {
+    if (entryIndex < 0 || entryIndex >= static_cast<int>(mEntries.size()) || !mLoadFunc)
       return;
-    }
-
-    g.PathClipRegion(list);
-    const int visibleRows = VisibleRows();
-    for (int row = 0; row < visibleRows; ++row)
-    {
-      const int index = mScrollRow + row;
-      if (index >= static_cast<int>(mEntries.size()))
-        break;
-      const IRECT rowRect = RowRect(row);
-      const auto& entry = mEntries[index];
-      if (entry.fullPath == mCurrentFile)
-        g.FillRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.35f), rowRect);
-      else if (mHover == index)
-        g.FillRect(PluginColors::MOUSEOVER, rowRect);
-      g.DrawText(rowText, entry.label.c_str(), rowRect.GetReducedFromLeft(6.0f).GetReducedFromRight(4.0f));
-    }
-    g.PathClipRegion();
-
-    // Scroll bar
-    const int total = static_cast<int>(mEntries.size());
-    if (total > visibleRows)
-    {
-      const IRECT track = list.GetFromRight(kScrollBarWidth);
-      const float thumbH = std::max(16.0f, track.H() * static_cast<float>(visibleRows) / total);
-      const float maxScroll = static_cast<float>(total - visibleRows);
-      const float thumbT = track.T + (track.H() - thumbH) * (static_cast<float>(mScrollRow) / maxScroll);
-      g.FillRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.5f),
-                      IRECT(track.L, thumbT, track.R, thumbT + thumbH).GetHPadded(-1.0f), 2.0f);
-    }
+    mCurrentFile = mEntries[entryIndex].fullPath; // optimistic; the plugin confirms via SetCurrentFile()
+    mLoadFunc(mCurrentFile);
+    SetDirty(false);
   }
 
-  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  void LoadNeighbour(int step)
   {
-    // Header buttons act on release (see NAMLibraryToggleControl); list rows load on press.
-    if (FolderButtonRect().Contains(x, y))
-    {
-      mPressedButton = kHoverFolderButton;
+    // Up/Down move through the list as shown, including the favorites section
+    std::vector<int> fileRows;
+    for (int r = 0; r < static_cast<int>(mRows.size()); ++r)
+      if (mRows[r].type == RowType::File)
+        fileRows.push_back(r);
+    if (fileRows.empty())
       return;
-    }
-    if (RefreshButtonRect().Contains(x, y))
-    {
-      mPressedButton = kHoverRefreshButton;
-      return;
-    }
-    mPressedButton = kHoverNone;
-    const int index = IndexAt(x, y);
-    if (index >= 0 && mLoadFunc)
-    {
-      mCurrentFile = mEntries[index].fullPath; // optimistic; the plugin confirms via SetCurrentFile()
-      mLoadFunc(mEntries[index].fullPath);
-      SetDirty(false);
-    }
+    int pos = -1;
+    const int anchor = CurrentRow();
+    for (int k = 0; k < static_cast<int>(fileRows.size()); ++k)
+      if (fileRows[k] == anchor)
+        pos = k;
+    const int next = pos < 0 ? 0 : std::clamp(pos + step, 0, static_cast<int>(fileRows.size()) - 1);
+    mCurrentRow = fileRows[next];
+    Load(mRows[mCurrentRow].entry);
+    EnsureVisible(mCurrentRow);
   }
 
-  void OnMouseUp(float x, float y, const IMouseMod& mod) override
+  // The row of the loaded file: the one last used with the keyboard if it still shows that file, else the first.
+  int CurrentRow() const
   {
-    const int pressed = mPressedButton;
-    mPressedButton = kHoverNone;
-    if (pressed == kHoverFolderButton && FolderButtonRect().Contains(x, y))
-      ChooseFolder();
-    else if (pressed == kHoverRefreshButton && RefreshButtonRect().Contains(x, y))
-      Rescan();
+    if (mCurrentRow >= 0 && mCurrentRow < static_cast<int>(mRows.size()) && mRows[mCurrentRow].type == RowType::File
+        && mEntries[mRows[mCurrentRow].entry].fullPath == mCurrentFile)
+      return mCurrentRow;
+    for (int r = 0; r < static_cast<int>(mRows.size()); ++r)
+      if (mRows[r].type == RowType::File && mEntries[mRows[r].entry].fullPath == mCurrentFile)
+        return r;
+    return -1;
   }
 
-  void OnMouseWheel(float x, float y, const IMouseMod& mod, float d) override
+  void ScrollToCurrentFile()
   {
-    const int step = d > 0.0f ? -3 : 3;
-    ScrollTo(mScrollRow + step);
-    mHover = HoverAt(x, y);
+    const int row = CurrentRow();
+    if (row >= 0)
+      EnsureVisible(row);
   }
 
-  void OnMouseOver(float x, float y, const IMouseMod& mod) override
+  void EnsureVisible(int row)
   {
-    const int hover = HoverAt(x, y);
-    if (hover != mHover)
-    {
-      mHover = hover;
-      SetDirty(false);
-    }
-    IControl::OnMouseOver(x, y, mod);
-  }
-
-  void OnMouseOut() override
-  {
-    mHover = kHoverNone;
-    IControl::OnMouseOut();
-  }
-
-private:
-  struct Entry
-  {
-    std::string label;
-    std::string fullPath;
-  };
-
-  static constexpr float kPad = 16.0f; // keeps content clear of the standalone window's rounded edge
-  static constexpr float kHeaderHeight = 70.0f;
-  static constexpr float kRowHeight = 20.0f;
-  static constexpr float kScrollBarWidth = 5.0f;
-  static constexpr size_t kMaxEntries = 20000;
-  static constexpr int kHoverNone = -1;
-  static constexpr int kHoverFolderButton = -2;
-  static constexpr int kHoverRefreshButton = -3;
-
-  IRECT HeaderRect() const { return mRECT.GetFromTop(kHeaderHeight); }
-  IRECT TitleRect() const { return HeaderRect().GetPadded(-kPad).GetFromTop(20.0f); }
-  IRECT FolderLabelRect() const { return TitleRect().GetVShifted(20.0f); }
-  IRECT FolderButtonRect() const
-  {
-    return HeaderRect().GetPadded(-kPad).GetFromTop(20.0f).GetFromRight(62.0f).GetTranslated(-58.0f, 0.0f);
-  }
-  IRECT RefreshButtonRect() const { return HeaderRect().GetPadded(-kPad).GetFromTop(20.0f).GetFromRight(54.0f); }
-  IRECT ListRect() const
-  {
-    return mRECT.GetReducedFromTop(kHeaderHeight + 4.0f).GetReducedFromBottom(kPad).GetHPadded(-kPad * 0.5f).GetReducedFromRight(kPad * 0.5f);
-  }
-  int VisibleRows() const { return std::max(1, static_cast<int>(ListRect().H() / kRowHeight)); }
-  IRECT RowRect(int row) const
-  {
-    const IRECT list = ListRect().GetReducedFromRight(kScrollBarWidth + 2.0f);
-    const float t = list.T + row * kRowHeight;
-    return IRECT(list.L, t, list.R, t + kRowHeight);
-  }
-
-  int IndexAt(float x, float y) const
-  {
-    const IRECT list = ListRect();
-    if (!list.Contains(x, y))
-      return -1;
-    const int row = static_cast<int>((y - list.T) / kRowHeight);
-    if (row >= VisibleRows())
-      return -1;
-    const int index = mScrollRow + row;
-    return index < static_cast<int>(mEntries.size()) ? index : -1;
-  }
-
-  int HoverAt(float x, float y) const
-  {
-    if (FolderButtonRect().Contains(x, y))
-      return kHoverFolderButton;
-    if (RefreshButtonRect().Contains(x, y))
-      return kHoverRefreshButton;
-    const int index = IndexAt(x, y);
-    return index >= 0 ? index : kHoverNone;
+    if (row < mScrollRow)
+      ScrollTo(row);
+    else if (row >= mScrollRow + VisibleRows())
+      ScrollTo(row - VisibleRows() + 1);
   }
 
   void ScrollTo(int row)
   {
-    const int maxRow = std::max(0, static_cast<int>(mEntries.size()) - VisibleRows());
-    mScrollRow = std::clamp(row, 0, maxRow);
+    mScrollRow = std::clamp(row, 0, MaxScrollRow());
     SetDirty(false);
   }
 
   bool HasWantedExtension(const std::filesystem::path& path) const
   {
-    auto extension = path.extension().string();
-    std::transform(extension.begin(), extension.end(), extension.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto extension = NAMToLower(path.extension().string());
     return std::find(mExtensions.begin(), mExtensions.end(), extension) != mExtensions.end();
-  }
-
-  void DrawButton(IGraphics& g, const IRECT& r, const char* label, const IText& text, bool hover)
-  {
-    if (hover)
-      g.FillRoundRect(PluginColors::MOUSEOVER, r, 3.0f);
-    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.6f), r, 3.0f);
-    g.DrawText(text, label, r);
   }
 
   void ChooseFolder()
@@ -409,22 +588,208 @@ private:
     GetUI()->PromptForDirectory(dir, [this](const WDL_String& fileName, const WDL_String& path) {
       if (path.GetLength() == 0)
         return; // cancelled
+      mCollapsed.clear();
+      mFilter.clear();
+      mScrollRow = 0;
       SetFolder(path.Get());
       if (mFolderChangedFunc)
         mFolderChangedFunc(mFolder);
     });
   }
 
+  // Drawing -----------------------------------------------------------------------------------------------------------
+
+  void DrawBackground(IGraphics& g)
+  {
+    if (mBackground.IsValid())
+    {
+      // Left half from the image's left edge, right half from its right edge: same texture and bevel as the main UI
+      const float leftW = std::floor(mRECT.W() * 0.5f);
+      const int srcRight = static_cast<int>(mBackground.W() - (mRECT.W() - leftW));
+      g.DrawBitmap(mBackground, mRECT.GetFromLeft(leftW), 0, 0);
+      g.DrawBitmap(mBackground, mRECT.GetReducedFromLeft(leftW), std::max(0, srcRight), 0);
+    }
+    else
+      g.FillRect(PluginColors::NAM_1, mRECT);
+  }
+
+  void DrawButton(IGraphics& g, const IRECT& r, const char* label, bool hover)
+  {
+    const IText text(12.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center, EVAlign::Middle);
+    g.FillRoundRect(hover ? PluginColors::NAM_THEMECOLOR.WithOpacity(0.3f) : PluginColors::NAM_THEMECOLOR.WithOpacity(0.1f),
+                    r, 4.0f);
+    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.6f), r, 4.0f);
+    g.DrawText(text, label, r);
+  }
+
+  void DrawSearchBox(IGraphics& g)
+  {
+    const IRECT r = SearchRect();
+    const bool hover = mHover == kHitSearch || mHover == kHitSearchClear;
+    g.FillRoundRect(COLOR_BLACK.WithOpacity(0.35f), r, 6.0f);
+    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(hover ? 0.7f : 0.35f), r, 6.0f);
+
+    // Magnifying glass
+    const float cx = r.L + 11.0f, cy = r.MH() - 1.0f;
+    g.DrawCircle(PluginColors::NAM_3, cx, cy, 4.0f, nullptr, 1.5f);
+    g.DrawLine(PluginColors::NAM_3, cx + 3.0f, cy + 3.0f, cx + 6.5f, cy + 6.5f, nullptr, 1.5f);
+
+    const IRECT textRect = r.GetReducedFromLeft(22.0f).GetReducedFromRight(22.0f);
+    if (mFilter.empty())
+    {
+      const IText placeholder(13.0f, PluginColors::NAM_3.WithOpacity(0.7f), nullptr, EAlign::Near, EVAlign::Middle);
+      g.DrawText(placeholder, "Search...", textRect);
+    }
+    else
+    {
+      const IText text(13.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle);
+      g.DrawText(text, Ellipsize(g, text, mFilter, textRect.W()).c_str(), textRect);
+      // Clear ("x")
+      const IRECT x = SearchClearRect().GetCentredInside(8.0f);
+      const IColor c = mHover == kHitSearchClear ? PluginColors::NAM_THEMEFONTCOLOR : PluginColors::NAM_3;
+      g.DrawLine(c, x.L, x.T, x.R, x.B, nullptr, 1.5f);
+      g.DrawLine(c, x.L, x.B, x.R, x.T, nullptr, 1.5f);
+    }
+  }
+
+  void DrawRow(IGraphics& g, const Row& row, const IRECT& r, bool hover)
+  {
+    switch (row.type)
+    {
+      case RowType::FavoritesHeader:
+      {
+        DrawStar(g, r.L + 8.0f, r.MH(), 5.5f, true, PluginColors::NAM_THEMECOLOR);
+        const IText text(11.0f, PluginColors::NAM_3, "Michroma-Regular", EAlign::Near, EVAlign::Middle);
+        g.DrawText(text, "FAVORITES", r.GetReducedFromLeft(20.0f));
+        break;
+      }
+      case RowType::Folder:
+      {
+        if (hover && mFilter.empty())
+          g.FillRoundRect(PluginColors::MOUSEOVER, r, 4.0f);
+        const bool open = !mFilter.empty() || mCollapsed.count(row.folder) == 0;
+        const float x = r.L + 4.0f, y = r.MH();
+        if (open)
+          g.FillTriangle(PluginColors::NAM_3, x, y - 2.5f, x + 8.0f, y - 2.5f, x + 4.0f, y + 2.5f);
+        else
+          g.FillTriangle(PluginColors::NAM_3, x + 1.5f, y - 4.0f, x + 6.5f, y, x + 1.5f, y + 4.0f);
+
+        const IText text(12.0f, PluginColors::NAM_3, nullptr, EAlign::Near, EVAlign::Middle);
+        const IText countText(11.0f, PluginColors::NAM_3.WithOpacity(0.7f), nullptr, EAlign::Far, EVAlign::Middle);
+        const IRECT countRect = r.GetFromRight(36.0f).GetReducedFromRight(4.0f);
+        g.DrawText(countText, std::to_string(row.count).c_str(), countRect);
+        const IRECT textRect = r.GetReducedFromLeft(16.0f).GetReducedFromRight(40.0f);
+        g.DrawText(text, Ellipsize(g, text, row.folder, textRect.W()).c_str(), textRect);
+        break;
+      }
+      case RowType::File:
+      {
+        const Entry& entry = mEntries[row.entry];
+        const bool current = entry.fullPath == mCurrentFile;
+        const bool favorite = IsFavorite(entry.fullPath);
+        if (current)
+        {
+          g.FillRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.35f), r, 4.0f);
+          g.FillRoundRect(PluginColors::NAM_THEMECOLOR, r.GetFromLeft(3.0f).GetVPadded(-4.0f), 1.5f);
+        }
+        else if (hover)
+          g.FillRoundRect(PluginColors::MOUSEOVER, r, 4.0f);
+
+        const IRECT star = StarRect(r);
+        if (favorite || hover)
+        {
+          const bool overStar = hover && star.Contains(mHoverX, r.MH());
+          const IColor c = favorite ? PluginColors::NAM_THEMECOLOR
+                                    : (overStar ? PluginColors::NAM_THEMEFONTCOLOR : PluginColors::NAM_3);
+          DrawStar(g, star.MW(), star.MH(), 5.5f, favorite, c);
+        }
+
+        const IText text(14.0f, current ? COLOR_WHITE : PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near,
+                         EVAlign::Middle);
+        const IRECT textRect = r.GetReducedFromLeft(row.indented ? 18.0f : 8.0f).GetReducedFromRight(star.W());
+        g.DrawText(text, Ellipsize(g, text, entry.name, textRect.W()).c_str(), textRect);
+        break;
+      }
+    }
+  }
+
+  void DrawScrollBar(IGraphics& g)
+  {
+    if (MaxScrollRow() <= 0)
+      return;
+    const IRECT track = ScrollTrackRect();
+    g.FillRoundRect(COLOR_BLACK.WithOpacity(0.3f), track, kScrollBarWidth * 0.5f);
+    const bool active = mDraggingThumb || mHover == kHitScrollBar;
+    g.FillRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(active ? 0.9f : 0.6f), ThumbRect(),
+                    kScrollBarWidth * 0.5f);
+  }
+
+  static void DrawStar(IGraphics& g, float cx, float cy, float radius, bool filled, const IColor& color)
+  {
+    g.PathClear();
+    for (int i = 0; i < 10; ++i)
+    {
+      const float angle = static_cast<float>(-PI / 2.0 + i * PI / 5.0);
+      const float r = (i % 2 == 0) ? radius : radius * 0.45f;
+      const float x = cx + r * std::cos(angle), y = cy + r * std::sin(angle);
+      if (i == 0)
+        g.PathMoveTo(x, y);
+      else
+        g.PathLineTo(x, y);
+    }
+    g.PathClose();
+    if (filled)
+      g.PathFill(IPattern(color));
+    else
+      g.PathStroke(IPattern(color), 1.2f);
+  }
+
+  // The longest start of str (whole UTF-8 characters) that fits in maxWidth, with "..." if it was cut
+  static std::string Ellipsize(IGraphics& g, const IText& text, const std::string& str, float maxWidth)
+  {
+    IRECT bounds;
+    if (str.empty() || g.MeasureText(text, str.c_str(), bounds) <= maxWidth)
+      return str;
+    std::vector<size_t> cuts; // byte offsets of character starts
+    for (size_t i = 1; i < str.size(); ++i)
+      if ((static_cast<unsigned char>(str[i]) & 0xC0) != 0x80)
+        cuts.push_back(i);
+    int lo = 0, hi = static_cast<int>(cuts.size()) - 1, best = -1;
+    while (lo <= hi)
+    {
+      const int mid = (lo + hi) / 2;
+      const std::string candidate = str.substr(0, cuts[mid]) + "...";
+      if (g.MeasureText(text, candidate.c_str(), bounds) <= maxWidth)
+      {
+        best = mid;
+        lo = mid + 1;
+      }
+      else
+        hi = mid - 1;
+    }
+    return best >= 0 ? str.substr(0, cuts[best]) + "..." : std::string("...");
+  }
+
   std::string mTitle;
+  IBitmap mBackground;
   std::vector<std::string> mExtensions;
   LoadFunc mLoadFunc;
   FolderChangedFunc mFolderChangedFunc;
+  FavoritesChangedFunc mFavoritesChangedFunc;
 
   std::string mFolder;
   std::string mCurrentFile;
   std::string mScanError;
+  std::string mFilter;
   std::vector<Entry> mEntries;
+  std::vector<Row> mRows;
+  std::vector<std::string> mFavorites;
+  std::set<std::string> mCollapsed;
   int mScrollRow = 0;
-  int mHover = kHoverNone;
-  int mPressedButton = kHoverNone;
+  int mCurrentRow = -1;
+  int mHover = kHitNone;
+  float mHoverX = 0.0f;
+  int mPressed = kHitNone;
+  bool mDraggingThumb = false;
+  float mDragOffset = 0.0f;
 };

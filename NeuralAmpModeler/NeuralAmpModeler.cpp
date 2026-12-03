@@ -385,7 +385,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     {
       const IRECT panelArea(0.0f, 0.0f, NAM_LIBRARY_PANEL_WIDTH, static_cast<float>(PLUG_HEIGHT));
       auto* modelPanel = new NAMLibraryPanelControl(
-        panelArea, "Models", {".nam"},
+        panelArea, "Models", backgroundBitmap, {".nam"},
         [loadModelCompletionHandler](const std::string& path) {
           WDL_String fileName(path.c_str()), directory(path.c_str());
           directory.remove_filepart();
@@ -394,12 +394,17 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
         [this](const std::string& folder) {
           mLibrarySettings.modelsFolder = folder;
           mLibrarySettings.Save();
+        },
+        [this](const std::vector<std::string>& favorites) {
+          mLibrarySettings.modelFavorites = favorites;
+          mLibrarySettings.Save();
         });
       pGraphics->AttachControl(modelPanel, kCtrlTagModelLibrary, "LIBRARY");
+      modelPanel->SetFavorites(mLibrarySettings.modelFavorites);
       modelPanel->SetFolder(mLibrarySettings.modelsFolder);
 
       auto* irPanel = new NAMLibraryPanelControl(
-        panelArea, "IRs", {".wav", ".nam"},
+        panelArea, "IRs", backgroundBitmap, {".wav", ".nam"},
         [loadCabCompletionHandler](const std::string& path) {
           WDL_String fileName(path.c_str()), directory(path.c_str());
           directory.remove_filepart();
@@ -408,8 +413,13 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
         [this](const std::string& folder) {
           mLibrarySettings.irsFolder = folder;
           mLibrarySettings.Save();
+        },
+        [this](const std::vector<std::string>& favorites) {
+          mLibrarySettings.irFavorites = favorites;
+          mLibrarySettings.Save();
         });
       pGraphics->AttachControl(irPanel, kCtrlTagIRLibrary, "LIBRARY");
+      irPanel->SetFavorites(mLibrarySettings.irFavorites);
       irPanel->SetFolder(mLibrarySettings.irsFolder);
       modelPanel->Hide(true);
       irPanel->Hide(true);
