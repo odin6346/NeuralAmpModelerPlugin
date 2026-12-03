@@ -78,11 +78,16 @@ public:
 
   // extensions: lower-case, with the dot, e.g. {".nam"} or {".wav", ".nam"}
   NAMLibraryPanelControl(const IRECT& bounds, const char* title, const IBitmap& background,
-                         std::vector<std::string> extensions, LoadFunc loadFunc, FolderChangedFunc folderChangedFunc,
+                         const IBitmap& fieldBackground, const ISVG& folderSVG, const ISVG& leftSVG,
+                         const ISVG& rightSVG, std::vector<std::string> extensions, LoadFunc loadFunc, FolderChangedFunc folderChangedFunc,
                          FavoritesChangedFunc favoritesChangedFunc)
   : IControl(bounds)
   , mTitle(title)
   , mBackground(background)
+  , mFieldBackground(fieldBackground)
+  , mFolderSVG(folderSVG)
+  , mLeftSVG(leftSVG)
+  , mRightSVG(rightSVG)
   , mExtensions(std::move(extensions))
   , mLoadFunc(std::move(loadFunc))
   , mFolderChangedFunc(std::move(folderChangedFunc))
@@ -125,16 +130,15 @@ public:
   {
     DrawBackground(g);
 
-    // Header: title, "Folder..." / "Refresh" buttons, folder name, search box
-    const IText titleText(14.0f, PluginColors::NAM_THEMEFONTCOLOR, "Michroma-Regular", EAlign::Near, EVAlign::Middle);
+    // Header, laid out like the main UI: title in the title font with a rule under it, then a folder row styled
+    // like the main UI's model/IR selector, then the search box
+    const IText titleText(20.0f, PluginColors::NAM_THEMEFONTCOLOR, "Michroma-Regular", EAlign::Center, EVAlign::Middle);
     g.DrawText(titleText, mTitle.c_str(), TitleRect());
-    DrawButton(g, FolderButtonRect(), "Folder...", mHover == kHitFolderButton);
-    DrawButton(g, RefreshButtonRect(), "Refresh", mHover == kHitRefreshButton);
+    const float ruleY = TitleRect().B + 6.5f;
+    g.DrawLine(IColor(150, 12, 14, 17), TitleRect().L, ruleY, TitleRect().R, ruleY);
+    g.DrawLine(IColor(17, 255, 255, 255), TitleRect().L, ruleY + 1.0f, TitleRect().R, ruleY + 1.0f);
 
-    const IText folderText(12.0f, PluginColors::NAM_3, nullptr, EAlign::Near, EVAlign::Middle);
-    const std::string folderLabel = mFolder.empty() ? "No folder chosen" : NAMFolderDisplayName(mFolder);
-    g.DrawText(folderText, Ellipsize(g, folderText, folderLabel, FolderLabelRect().W()).c_str(), FolderLabelRect());
-
+    DrawFolderRow(g);
     DrawSearchBox(g);
 
     // List
@@ -216,15 +220,19 @@ public:
     mDraggingThumb = false;
     if (pressed != HitTest(x, y))
       return;
-    if (pressed == kHitFolderButton)
+    if (pressed == kHitFolderButton || pressed == kHitFolderName)
       ChooseFolder();
+    else if (pressed == kHitPrevious)
+      LoadNeighbour(-1);
+    else if (pressed == kHitNext)
+      LoadNeighbour(1);
     else if (pressed == kHitRefreshButton)
       Rescan();
     else if (pressed == kHitSearch)
     {
       const IText entryText(13.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle, 0.0f,
                             PluginColors::NAM_1, PluginColors::NAM_THEMEFONTCOLOR);
-      GetUI()->CreateTextEntry(*this, entryText, SearchRect().GetReducedFromLeft(20.0f).GetReducedFromRight(20.0f),
+      GetUI()->CreateTextEntry(*this, entryText, SearchRect().GetReducedFromLeft(26.0f).GetReducedFromRight(24.0f),
                                mFilter.c_str());
     }
   }
@@ -310,7 +318,7 @@ private:
   static constexpr float kBevelX = 11.0f;
   static constexpr float kBevelY = 13.0f;
   static constexpr float kInset = 22.0f; // content inset from the panel edge (inside the bevel)
-  static constexpr float kRowHeight = 22.0f;
+  static constexpr float kRowHeight = 21.0f;
   static constexpr float kScrollBarWidth = 6.0f;
   static constexpr float kStarSize = 16.0f;
   static constexpr size_t kMaxEntries = 20000;
@@ -320,17 +328,29 @@ private:
   static constexpr int kHitSearch = -4;
   static constexpr int kHitSearchClear = -5;
   static constexpr int kHitScrollBar = -6;
+  static constexpr int kHitFolderName = -7;
+  static constexpr int kHitPrevious = -8;
+  static constexpr int kHitNext = -9;
 
   // Layout ------------------------------------------------------------------------------------------------------------
 
   IRECT ContentRect() const { return mRECT.GetPadded(-kInset); }
-  IRECT TitleRect() const { return ContentRect().GetFromTop(22.0f); }
-  IRECT RefreshButtonRect() const { return TitleRect().GetFromRight(56.0f).GetVPadded(-1.0f); }
-  IRECT FolderButtonRect() const { return RefreshButtonRect().GetTranslated(-60.0f, 0.0f); }
-  IRECT FolderLabelRect() const { return TitleRect().GetVShifted(22.0f).GetFromTop(16.0f); }
-  IRECT SearchRect() const { return ContentRect().GetReducedFromTop(44.0f).GetFromTop(24.0f); }
-  IRECT SearchClearRect() const { return SearchRect().GetFromRight(20.0f); }
-  IRECT ListRect() const { return ContentRect().GetReducedFromTop(76.0f).GetReducedFromBottom(-6.0f); }
+  // Title centred on the same line as the main UI's title
+  IRECT TitleRect() const { return IRECT(mRECT.L + 30.0f, mRECT.T + 38.0f, mRECT.R - 30.0f, mRECT.T + 72.0f); }
+  // Folder row: [folder icon] [<] [>]  folder name  [refresh], same height and padding as the main UI's selectors
+  IRECT FolderRowRect() const { return IRECT(ContentRect().L, mRECT.T + 88.0f, ContentRect().R, mRECT.T + 118.0f); }
+  IRECT FolderRowInner() const { return FolderRowRect().GetPadded(-6.0f).GetHPadded(-2.0f); }
+  IRECT FolderButtonRect() const { return FolderRowInner().GetFromLeft(FolderRowInner().H()); }
+  IRECT PreviousButtonRect() const { return FolderButtonRect().GetHShifted(FolderRowInner().H()); }
+  IRECT NextButtonRect() const { return PreviousButtonRect().GetHShifted(FolderRowInner().H()); }
+  IRECT RefreshButtonRect() const { return FolderRowInner().GetFromRight(FolderRowInner().H()); }
+  IRECT FolderNameRect() const
+  {
+    return FolderRowInner().GetReducedFromLeft(3.0f * FolderRowInner().H() + 4.0f).GetReducedFromRight(FolderRowInner().H() + 4.0f);
+  }
+  IRECT SearchRect() const { return IRECT(ContentRect().L, mRECT.T + 124.0f, ContentRect().R, mRECT.T + 150.0f); }
+  IRECT SearchClearRect() const { return SearchRect().GetFromRight(24.0f); }
+  IRECT ListRect() const { return IRECT(ContentRect().L - 4.0f, mRECT.T + 158.0f, ContentRect().R + 4.0f, mRECT.B - 18.0f); }
   IRECT ScrollTrackRect() const { return ListRect().GetFromRight(kScrollBarWidth); }
   IRECT RowsRect() const
   {
@@ -361,8 +381,14 @@ private:
   {
     if (FolderButtonRect().Contains(x, y))
       return kHitFolderButton;
+    if (PreviousButtonRect().Contains(x, y))
+      return kHitPrevious;
+    if (NextButtonRect().Contains(x, y))
+      return kHitNext;
     if (RefreshButtonRect().Contains(x, y))
       return kHitRefreshButton;
+    if (FolderNameRect().Contains(x, y))
+      return kHitFolderName;
     if (!mFilter.empty() && SearchClearRect().Contains(x, y))
       return kHitSearchClear;
     if (SearchRect().Contains(x, y))
@@ -601,40 +627,87 @@ private:
 
   void DrawBackground(IGraphics& g)
   {
-    if (mBackground.IsValid())
+    if (!mBackground.IsValid())
     {
-      // Left half from the image's left edge, right half from its right edge: same texture and bevel as the main UI
-      const float leftW = std::floor(mRECT.W() * 0.5f);
-      const int srcRight = static_cast<int>(mBackground.W() - (mRECT.W() - leftW));
-      g.DrawBitmap(mBackground, mRECT.GetFromLeft(leftW), 0, 0);
-      g.DrawBitmap(mBackground, mRECT.GetReducedFromLeft(leftW), std::max(0, srcRight), 0);
-    }
-    else
       g.FillRect(PluginColors::NAM_1, mRECT);
+      return;
+    }
+    // Pieces of the main UI's background image, 1:1, so the texture and the rounded bevel are the same:
+    // columns from its left and right edges, rows from its top, its plain middle, and its bottom. The middle row
+    // skips the horizontal divider the main UI has above its bottom section, which means nothing on a list.
+    const float bmpW = static_cast<float>(mBackground.W());
+    const float bmpH = static_cast<float>(mBackground.H());
+    const float leftW = std::floor(mRECT.W() * 0.5f);
+    const float rightW = mRECT.W() - leftW;
+    const float topH = std::min(200.0f, std::floor(mRECT.H() * 0.5f));
+    const float bottomH = std::min(90.0f, mRECT.H() - topH);
+    const float middleH = mRECT.H() - topH - bottomH;
+    const struct { float destL, w; int srcX; } cols[2] = {
+      {mRECT.L, leftW, 0}, {mRECT.L + leftW, rightW, static_cast<int>(bmpW - rightW)}};
+    const struct { float destT, h; int srcY; } rows[3] = {{mRECT.T, topH, 0},
+                                                          {mRECT.T + topH, middleH, 100},
+                                                          {mRECT.T + topH + middleH, bottomH, static_cast<int>(bmpH - bottomH)}};
+    for (const auto& c : cols)
+      for (const auto& r : rows)
+        if (c.w > 0.0f && r.h > 0.0f)
+          g.DrawBitmap(mBackground, IRECT(c.destL, r.destT, c.destL + c.w, r.destT + r.h), c.srcX, r.srcY);
   }
 
-  void DrawButton(IGraphics& g, const IRECT& r, const char* label, bool hover)
+  void DrawIconButton(IGraphics& g, const ISVG& svg, const IRECT& r, bool hover)
   {
-    const IText text(12.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center, EVAlign::Middle);
-    g.FillRoundRect(hover ? PluginColors::NAM_THEMECOLOR.WithOpacity(0.3f) : PluginColors::NAM_THEMECOLOR.WithOpacity(0.1f),
-                    r, 4.0f);
-    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.6f), r, 4.0f);
-    g.DrawText(text, label, r);
+    if (hover)
+      g.FillRoundRect(PluginColors::MOUSEOVER, r, 2.0f);
+    if (svg.IsValid())
+      g.DrawSVG(svg, r);
+  }
+
+  void DrawFolderRow(IGraphics& g)
+  {
+    if (mFieldBackground.IsValid())
+      g.DrawFittedBitmap(mFieldBackground, FolderRowRect());
+    DrawIconButton(g, mFolderSVG, FolderButtonRect(), mHover == kHitFolderButton);
+    DrawIconButton(g, mLeftSVG, PreviousButtonRect(), mHover == kHitPrevious);
+    DrawIconButton(g, mRightSVG, NextButtonRect(), mHover == kHitNext);
+
+    // Refresh: a circular arrow
+    const IRECT rr = RefreshButtonRect();
+    if (mHover == kHitRefreshButton)
+      g.FillRoundRect(PluginColors::MOUSEOVER, rr, 2.0f);
+    const float cx = rr.MW(), cy = rr.MH(), radius = rr.W() * 0.28f;
+    g.DrawArc(PluginColors::NAM_THEMEFONTCOLOR, cx, cy, radius, 40.0f, 340.0f, nullptr, 1.5f);
+    {
+      // Arrow head at the clockwise end of the arc, pointing along it
+      const float a = static_cast<float>(340.0 * PI / 180.0);
+      const float px = cx + radius * std::sin(a), py = cy - radius * std::cos(a); // point on the arc
+      const float tx = std::cos(a), ty = std::sin(a); // clockwise tangent
+      const float nx = std::sin(a), ny = -std::cos(a); // outward normal
+      g.FillTriangle(PluginColors::NAM_THEMEFONTCOLOR, px + tx * 3.5f, py + ty * 3.5f, px + nx * 3.0f, py + ny * 3.0f,
+                     px - nx * 3.0f, py - ny * 3.0f);
+    }
+
+    const IText nameText(DEFAULT_TEXT_SIZE + 1.0f, mHover == kHitFolderName ? COLOR_WHITE : PluginColors::NAM_THEMEFONTCOLOR,
+                         nullptr, EAlign::Center, EVAlign::Middle);
+    const std::string folderLabel = mFolder.empty() ? "Choose folder..." : NAMFolderDisplayName(mFolder);
+    g.DrawText(nameText, Ellipsize(g, nameText, folderLabel, FolderNameRect().W()).c_str(), FolderNameRect());
   }
 
   void DrawSearchBox(IGraphics& g)
   {
     const IRECT r = SearchRect();
     const bool hover = mHover == kHitSearch || mHover == kHitSearchClear;
-    g.FillRoundRect(COLOR_BLACK.WithOpacity(0.35f), r, 6.0f);
-    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(hover ? 0.7f : 0.35f), r, 6.0f);
+    if (mFieldBackground.IsValid())
+      g.DrawFittedBitmap(mFieldBackground, r);
+    else
+      g.FillRoundRect(COLOR_BLACK.WithOpacity(0.35f), r, 6.0f);
+    if (hover)
+      g.FillRoundRect(PluginColors::MOUSEOVER, r.GetPadded(-3.0f), 4.0f);
 
     // Magnifying glass
-    const float cx = r.L + 11.0f, cy = r.MH() - 1.0f;
+    const float cx = r.L + 14.0f, cy = r.MH() - 1.0f;
     g.DrawCircle(PluginColors::NAM_3, cx, cy, 4.0f, nullptr, 1.5f);
     g.DrawLine(PluginColors::NAM_3, cx + 3.0f, cy + 3.0f, cx + 6.5f, cy + 6.5f, nullptr, 1.5f);
 
-    const IRECT textRect = r.GetReducedFromLeft(22.0f).GetReducedFromRight(22.0f);
+    const IRECT textRect = r.GetReducedFromLeft(26.0f).GetReducedFromRight(24.0f);
     if (mFilter.empty())
     {
       const IText placeholder(13.0f, PluginColors::NAM_3.WithOpacity(0.7f), nullptr, EAlign::Near, EVAlign::Middle);
@@ -772,6 +845,10 @@ private:
 
   std::string mTitle;
   IBitmap mBackground;
+  IBitmap mFieldBackground;
+  ISVG mFolderSVG;
+  ISVG mLeftSVG;
+  ISVG mRightSVG;
   std::vector<std::string> mExtensions;
   LoadFunc mLoadFunc;
   FolderChangedFunc mFolderChangedFunc;

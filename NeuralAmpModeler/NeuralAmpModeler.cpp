@@ -385,7 +385,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     {
       const IRECT panelArea(0.0f, 0.0f, NAM_LIBRARY_PANEL_WIDTH, static_cast<float>(PLUG_HEIGHT));
       auto* modelPanel = new NAMLibraryPanelControl(
-        panelArea, "Models", backgroundBitmap, {".nam"},
+        panelArea, "MODELS", backgroundBitmap, fileBackgroundBitmap, fileSVG, leftArrowSVG, rightArrowSVG, {".nam"},
         [loadModelCompletionHandler](const std::string& path) {
           WDL_String fileName(path.c_str()), directory(path.c_str());
           directory.remove_filepart();
@@ -404,7 +404,8 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
       modelPanel->SetFolder(mLibrarySettings.modelsFolder);
 
       auto* irPanel = new NAMLibraryPanelControl(
-        panelArea, "IRs", backgroundBitmap, {".wav", ".nam"},
+        panelArea, "IRS", backgroundBitmap, fileBackgroundBitmap, fileSVG, leftArrowSVG, rightArrowSVG,
+        {".wav", ".nam"},
         [loadCabCompletionHandler](const std::string& path) {
           WDL_String fileName(path.c_str()), directory(path.c_str());
           directory.remove_filepart();
