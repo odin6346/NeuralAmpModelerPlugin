@@ -230,9 +230,10 @@ public:
       Rescan();
     else if (pressed == kHitSearch)
     {
+      // Same black as the field so the typing box blends in
       const IText entryText(13.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle, 0.0f,
-                            PluginColors::NAM_1, PluginColors::NAM_THEMEFONTCOLOR);
-      GetUI()->CreateTextEntry(*this, entryText, SearchRect().GetReducedFromLeft(26.0f).GetReducedFromRight(24.0f),
+                            COLOR_BLACK, PluginColors::NAM_THEMEFONTCOLOR);
+      GetUI()->CreateTextEntry(*this, entryText, SearchTextRect().GetVPadded(-2.0f),
                                mFilter.c_str());
     }
   }
@@ -350,7 +351,9 @@ private:
   }
   IRECT SearchRect() const { return IRECT(ContentRect().L, mRECT.T + 124.0f, ContentRect().R, mRECT.T + 150.0f); }
   IRECT SearchClearRect() const { return SearchRect().GetFromRight(24.0f); }
-  IRECT ListRect() const { return IRECT(ContentRect().L - 4.0f, mRECT.T + 158.0f, ContentRect().R + 4.0f, mRECT.B - 18.0f); }
+  IRECT SearchTextRect() const { return SearchRect().GetPadded(-5.0f).GetReducedFromLeft(21.0f).GetReducedFromRight(19.0f); }
+  // Inside the bevel, and ending above its rounded bottom corners so rows and the scroll bar don't cross them
+  IRECT ListRect() const { return IRECT(ContentRect().L, mRECT.T + 158.0f, ContentRect().R, mRECT.B - 32.0f); }
   IRECT ScrollTrackRect() const { return ListRect().GetFromRight(kScrollBarWidth); }
   IRECT RowsRect() const
   {
@@ -673,16 +676,16 @@ private:
     const IRECT rr = RefreshButtonRect();
     if (mHover == kHitRefreshButton)
       g.FillRoundRect(PluginColors::MOUSEOVER, rr, 2.0f);
-    const float cx = rr.MW(), cy = rr.MH(), radius = rr.W() * 0.28f;
-    g.DrawArc(PluginColors::NAM_THEMEFONTCOLOR, cx, cy, radius, 40.0f, 340.0f, nullptr, 1.5f);
+    const float cx = rr.MW(), cy = rr.MH(), radius = rr.W() * 0.27f;
+    g.DrawArc(PluginColors::NAM_THEMEFONTCOLOR, cx, cy, radius, 40.0f, 340.0f, nullptr, 1.0f);
     {
       // Arrow head at the clockwise end of the arc, pointing along it
       const float a = static_cast<float>(340.0 * PI / 180.0);
       const float px = cx + radius * std::sin(a), py = cy - radius * std::cos(a); // point on the arc
       const float tx = std::cos(a), ty = std::sin(a); // clockwise tangent
       const float nx = std::sin(a), ny = -std::cos(a); // outward normal
-      g.FillTriangle(PluginColors::NAM_THEMEFONTCOLOR, px + tx * 3.5f, py + ty * 3.5f, px + nx * 3.0f, py + ny * 3.0f,
-                     px - nx * 3.0f, py - ny * 3.0f);
+      g.FillTriangle(PluginColors::NAM_THEMEFONTCOLOR, px + tx * 2.8f, py + ty * 2.8f, px + nx * 2.2f, py + ny * 2.2f,
+                     px - nx * 2.2f, py - ny * 2.2f);
     }
 
     const IText nameText(DEFAULT_TEXT_SIZE + 1.0f, mHover == kHitFolderName ? COLOR_WHITE : PluginColors::NAM_THEMEFONTCOLOR,
@@ -700,14 +703,14 @@ private:
     else
       g.FillRoundRect(COLOR_BLACK.WithOpacity(0.35f), r, 6.0f);
     if (hover)
-      g.FillRoundRect(PluginColors::MOUSEOVER, r.GetPadded(-3.0f), 4.0f);
+      g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.5f), r.GetPadded(-4.0f), 4.0f);
 
     // Magnifying glass
     const float cx = r.L + 14.0f, cy = r.MH() - 1.0f;
-    g.DrawCircle(PluginColors::NAM_3, cx, cy, 4.0f, nullptr, 1.5f);
-    g.DrawLine(PluginColors::NAM_3, cx + 3.0f, cy + 3.0f, cx + 6.5f, cy + 6.5f, nullptr, 1.5f);
+    g.DrawCircle(PluginColors::NAM_3, cx, cy, 4.0f, nullptr, 1.2f);
+    g.DrawLine(PluginColors::NAM_3, cx + 3.0f, cy + 3.0f, cx + 6.5f, cy + 6.5f, nullptr, 1.2f);
 
-    const IRECT textRect = r.GetReducedFromLeft(26.0f).GetReducedFromRight(24.0f);
+    const IRECT textRect = SearchTextRect();
     if (mFilter.empty())
     {
       const IText placeholder(13.0f, PluginColors::NAM_3.WithOpacity(0.7f), nullptr, EAlign::Near, EVAlign::Middle);
