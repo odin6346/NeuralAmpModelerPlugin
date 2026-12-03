@@ -14,6 +14,7 @@
   #include <Shellapi.h>
 #endif
 
+
 #define PLUG() static_cast<PLUG_CLASS_NAME*>(GetDelegate())
 #define NAM_KNOB_HEIGHT 120.0f
 #define NAM_SWTICH_HEIGHT 50.0f
@@ -74,6 +75,71 @@ public:
     ISVGButtonControl::Draw(g);
   }
 };
+
+/// Text button that acts on release. (Acting on press breaks when the action opens a modal window: the window
+/// swallows the release and the UI keeps sending later clicks to this control.)
+class NAMTextButtonControl : public IControl
+{
+public:
+  NAMTextButtonControl(const IRECT& bounds, const char* label, std::function<void()> onClick)
+  : IControl(bounds)
+  , mLabel(label)
+  , mOnClick(std::move(onClick))
+  {
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    const IRECT r = mRECT.GetPadded(-1.0f);
+    if (mMouseIsOver)
+      g.FillRoundRect(PluginColors::MOUSEOVER, r, 3.0f);
+    g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.8f), r, 3.0f);
+    const IText text(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center, EVAlign::Middle);
+    g.DrawText(text, mLabel.c_str(), r);
+  }
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override { mPressed = true; }
+
+  void OnMouseUp(float x, float y, const IMouseMod& mod) override
+  {
+    const bool click = mPressed && mRECT.Contains(x, y);
+    mPressed = false;
+    if (click && mOnClick)
+      mOnClick();
+    SetDirty(false);
+  }
+
+private:
+  std::string mLabel;
+  std::function<void()> mOnClick;
+  bool mPressed = false;
+};
+
+#if defined(APP_API) && defined(OS_WIN)
+/// Standalone app (no title bar): dragging this area moves the window.
+class NAMWindowDragControl : public IControl
+{
+public:
+  NAMWindowDragControl(const IRECT& bounds)
+  : IControl(bounds)
+  {
+  }
+
+  void Draw(IGraphics& g) override {}
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  {
+    HWND view = static_cast<HWND>(GetUI()->GetWindow());
+    if (view == nullptr)
+      return;
+    // Hand the drag to Windows' own window-move loop. Release our capture first so the UI doesn't wait for a
+    // mouse-up that the move loop consumes.
+    GetUI()->ReleaseMouseCapture();
+    ::ReleaseCapture();
+    SendMessage(GetAncestor(view, GA_ROOT), WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  }
+};
+#endif
 
 /// Full-window dim layer; click dismisses (used for Slim overlay).
 class NAMSlimOverlayBackdropControl : public IControl
@@ -145,6 +211,37 @@ public:
                            .WithLabelOrientation(EOrientation::South))
   , IBitmapBase(bitmap)
   {
+  }
+
+  // A switch that isn't a plugin parameter (e.g. showing a panel). actionFunc runs when it's toggled.
+  NAMSwitchControl(const IRECT& bounds, IActionFunction actionFunc, bool initiallyOn, const char* label,
+                   const IVStyle& style, IBitmap bitmap)
+  : IVSlideSwitchControl(bounds, actionFunc, label,
+                         style.WithRoundness(0.666f)
+                           .WithShowValue(false)
+                           .WithEmboss(true)
+                           .WithShadowOffset(1.5f)
+                           .WithDrawShadows(false)
+                           .WithColor(kFR, COLOR_BLACK)
+                           .WithFrameThickness(0.5f)
+                           .WithWidgetFrac(0.5f)
+                           .WithLabelOrientation(EOrientation::South),
+                         false, EDirection::Horizontal, 2, initiallyOn ? 1 : 0)
+  , IBitmapBase(bitmap)
+  {
+  }
+
+  // A click sets the new value and tells the plugin before the slide animation is started. If anything redraws
+  // the switch in between (e.g. the knob row re-laying out when Noise Gate/EQ changes), the base class would snap
+  // the handle to the new end and then animate it back and forth. Don't move the handle until the animation starts.
+  void SetDirty(bool triggerAction, int valIdx = kNoValIdx) override
+  {
+    if (mMouseDown && !triggerAction && !GetAnimationFunction())
+    {
+      IVSwitchControl::SetDirty(triggerAction, valIdx);
+      return;
+    }
+    IVSlideSwitchControl::SetDirty(triggerAction, valIdx);
   }
 
   void DrawWidget(IGraphics& g) override
@@ -920,6 +1017,25 @@ public:
     AddNamedChildControl(new ModelInfoControl(modelInfoArea, leftStyle), mControlNames.modelInfo);
     AddNamedChildControl(new AboutControl(aboutArea, leftStyle, leftText), mControlNames.about);
 
+#if defined(APP_API) && defined(OS_WIN)
+    // Standalone app only: open the audio device settings page (driver, devices, channels, sample rate, buffer
+    // size). This replaces the File > Preferences dialog.
+    {
+      const auto audioButtonArea =
+        IRECT(GetRECT().MW() - 90.0f, bottomArea.T - 34.0f, GetRECT().MW() + 90.0f, bottomArea.T - 10.0f);
+      AddNamedChildControl(new NAMTextButtonControl(audioButtonArea, "Audio device settings...",
+                                                    [this]() {
+                                                      if (auto* page = GetUI()->GetControlWithTag(kCtrlTagAudioSettingsPage))
+                                                      {
+                                                        page->Hide(false);
+                                                        GetUI()->SetAllControlsDirty();
+                                                      }
+                                                    }),
+                           mControlNames.audioSettings)
+        ->SetTooltip("Driver, input/output devices and channels, sample rate, buffer size");
+    }
+#endif
+
     auto closeAction = [&](IControl* pCaller) {
       static_cast<NAMSettingsPageControl*>(pCaller->GetParent())->HideAnimated(true);
     };
@@ -951,6 +1067,7 @@ private:
   struct ControlNames
   {
     const std::string about = "About";
+    const std::string audioSettings = "AudioSettings";
     const std::string bitmap = "Bitmap";
     const std::string calibrateInput = "CalibrateInput";
     const std::string close = "Close";
