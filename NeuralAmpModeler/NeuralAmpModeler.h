@@ -13,6 +13,7 @@
 
 #include "IPlug_include_in_plug_hdr.h"
 #include "ISender.h"
+#include "NAMLibrarySettings.h"
 
 
 const int kNumPresets = 1;
@@ -66,6 +67,9 @@ enum ECtrlTags
   kCtrlTagSlimmableIcon,
   kCtrlTagSlimOverlayBackdrop,
   kCtrlTagSlimKnob,
+  kCtrlTagModelLibrary,
+  kCtrlTagIRLibrary,
+  kCtrlTagAudioSettingsPage,
   kNumCtrlTags
 };
 
@@ -140,6 +144,16 @@ private:
 
   // Update all controls that depend on a model
   void _UpdateControlsFromModel();
+  // Show only the knobs whose section is enabled (noise gate threshold, EQ knobs)
+  // and spread the visible ones evenly across the knob row.
+  void _LayoutKnobs();
+  // Resize the window for the open library panels and place them to the left of the main UI
+  // (IR panel far left, Model panel next to the main UI).
+  void _LayoutLibraryPanels();
+  // Tell the library panels which files are loaded so they can highlight them
+  void _NotifyLibraryPanels(int msgTag, const WDL_String& path);
+  // Standalone Windows app: round the frameless window's corners to match the main panel
+  void _ApplyWindowShape();
 
   // Report latency and tail length to the host.
   void _UpdateLatencyAndTail();
@@ -163,6 +177,17 @@ private:
   double mInputGain = 1.0;
   double mOutputGain = 1.0;
   bool mCabEnabled = true;
+
+  // Knob row geometry, set in the layout function and used by _LayoutKnobs()
+  iplug::igraphics::IRECT mKnobsArea;
+  float mSingleKnobPad = 0.0f;
+
+  // Model/IR library panels. Shared by all instances on this computer via a settings file.
+  NAMLibrarySettings mLibrarySettings;
+  // How far the main UI is currently shifted right to make room for the panels
+  float mMainUIOffsetX = 0.0f;
+  // Window size the current window shape was made for (standalone Windows app)
+  bool mWindowShapeApplied = false;
 
   // Noise gates
   dsp::noise_gate::Trigger mNoiseGateTrigger; // Mono input to the trigger
