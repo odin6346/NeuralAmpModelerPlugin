@@ -603,6 +603,8 @@ void NeuralAmpModeler::OnIdle()
       // FIXME -- need to disable only the "normalized" model
       // pGraphics->GetControlWithTag(kCtrlTagOutputMode)->SetDisabled(false);
       static_cast<NAMSettingsPageControl*>(pGraphics->GetControlWithTag(kCtrlTagSettingsBox))->ClearModelInfo();
+      mUIModelHasInputLevel = mUIModelHasOutputLevel = false;
+      _UpdateInputCalibrationLevelControl();
       if (auto* p = pGraphics->GetControlWithTag(kCtrlTagSlimmableIcon))
         p->Hide(true);
       if (auto* p = pGraphics->GetControlWithTag(kCtrlTagSlimOverlayBackdrop))
@@ -720,7 +722,8 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
       case kNoiseGateActive:
       case kEQActive: _LayoutKnobs(); break;
       case kCabToggle: pGraphics->GetControlWithTag(kCtrlTagCabFileBrowser)->SetDisabled(!active); break;
-      case kCalibrateInput: _UpdateInputCalibrationLevelControl(); break;
+      case kCalibrateInput:
+      case kOutputMode: _UpdateInputCalibrationLevelControl(); break;
       default: break;
     }
   }
@@ -728,15 +731,17 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
 
 void NeuralAmpModeler::_UpdateInputCalibrationLevelControl()
 {
-  // The level only matters while input calibration is on and the model supports it
+  // The level is used by input calibration (when on, and the model has an input level) and by the Calibrated
+  // output mode (when selected, and the model has an output level). Grey it out when neither uses it.
   auto* pGraphics = GetUI();
   if (pGraphics == nullptr)
     return;
-  auto* pSwitch = pGraphics->GetControlWithTag(kCtrlTagCalibrateInput);
   auto* pLevel = pGraphics->GetControlWithTag(kCtrlTagInputCalibrationLevel);
-  if (pSwitch == nullptr || pLevel == nullptr)
+  if (pLevel == nullptr)
     return;
-  pLevel->SetDisabled(pSwitch->IsDisabled() || !GetParam(kCalibrateInput)->Bool());
+  const bool usedByInput = mUIModelHasInputLevel && GetParam(kCalibrateInput)->Bool();
+  const bool usedByOutput = mUIModelHasOutputLevel && GetParam(kOutputMode)->Int() == 2; // Calibrated
+  pLevel->SetDisabled(!(usedByInput || usedByOutput));
 }
 
 void NeuralAmpModeler::_LayoutKnobs()
@@ -1268,6 +1273,8 @@ void NeuralAmpModeler::_UpdateControlsFromModel()
     static_cast<NAMSettingsPageControl*>(pGraphics->GetControlWithTag(kCtrlTagSettingsBox))->SetModelInfo(modelInfo);
 
     const bool disableInputCalibrationControls = !modelInfo.inputCalibrationLevel.known;
+    mUIModelHasInputLevel = modelInfo.inputCalibrationLevel.known;
+    mUIModelHasOutputLevel = modelInfo.outputCalibrationLevel.known;
     pGraphics->GetControlWithTag(kCtrlTagCalibrateInput)->SetDisabled(disableInputCalibrationControls);
     _UpdateInputCalibrationLevelControl();
     {

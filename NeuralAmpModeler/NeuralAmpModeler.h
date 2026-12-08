@@ -189,6 +189,9 @@ private:
   float mMainUIOffsetX = 0.0f;
   // Window size the current window shape was made for (standalone Windows app)
   bool mWindowShapeApplied = false;
+  // What the loaded model supports, as last shown in the UI (UI thread only)
+  bool mUIModelHasInputLevel = false;
+  bool mUIModelHasOutputLevel = false;
 
   // Noise gates
   dsp::noise_gate::Trigger mNoiseGateTrigger; // Mono input to the trigger
