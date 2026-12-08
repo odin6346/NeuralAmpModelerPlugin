@@ -398,6 +398,12 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
         [this](const std::vector<std::string>& favorites) {
           mLibrarySettings.modelFavorites = favorites;
           mLibrarySettings.Save();
+        },
+        [this](float width, bool finished) {
+          mLibrarySettings.modelsPanelWidth = width;
+          _LayoutLibraryPanels();
+          if (finished)
+            mLibrarySettings.Save();
         });
       pGraphics->AttachControl(modelPanel, kCtrlTagModelLibrary, "LIBRARY");
       modelPanel->SetFavorites(mLibrarySettings.modelFavorites);
@@ -418,6 +424,12 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
         [this](const std::vector<std::string>& favorites) {
           mLibrarySettings.irFavorites = favorites;
           mLibrarySettings.Save();
+        },
+        [this](float width, bool finished) {
+          mLibrarySettings.irsPanelWidth = width;
+          _LayoutLibraryPanels();
+          if (finished)
+            mLibrarySettings.Save();
         });
       pGraphics->AttachControl(irPanel, kCtrlTagIRLibrary, "LIBRARY");
       irPanel->SetFavorites(mLibrarySettings.irFavorites);
@@ -775,20 +787,27 @@ void NeuralAmpModeler::_LayoutLibraryPanels()
 
   const bool showModels = mLibrarySettings.showModels;
   const bool showIRs = mLibrarySettings.showIRs;
-  const float panelW = NAM_LIBRARY_PANEL_WIDTH;
+  auto clampWidth = [](float w) {
+    return std::isfinite(w) ? std::clamp(w, NAM_LIBRARY_PANEL_MIN_WIDTH, NAM_LIBRARY_PANEL_MAX_WIDTH)
+                            : NAM_LIBRARY_PANEL_WIDTH;
+  };
+  mLibrarySettings.modelsPanelWidth = clampWidth(mLibrarySettings.modelsPanelWidth);
+  mLibrarySettings.irsPanelWidth = clampWidth(mLibrarySettings.irsPanelWidth);
+  const float modelsW = mLibrarySettings.modelsPanelWidth;
+  const float irsW = mLibrarySettings.irsPanelWidth;
   const float h = static_cast<float>(PLUG_HEIGHT);
 
   // Left to right: main UI, Model panel, IR panel
   float x = static_cast<float>(PLUG_WIDTH);
   if (showModels)
   {
-    pModelPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
-    x += panelW;
+    pModelPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + modelsW, h));
+    x += modelsW;
   }
   if (showIRs)
   {
-    pIRPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + panelW, h));
-    x += panelW;
+    pIRPanel->SetTargetAndDrawRECTs(IRECT(x, 0.0f, x + irsW, h));
+    x += irsW;
   }
   pIRPanel->Hide(!showIRs);
   pModelPanel->Hide(!showModels);
@@ -806,7 +825,8 @@ void NeuralAmpModeler::_LayoutLibraryPanels()
     if (root != nullptr)
       SendMessage(root, WM_SETREDRAW, FALSE, 0);
 #endif
-    pGraphics->Resize(newWidth, PLUG_HEIGHT, pGraphics->GetDrawScale());
+    // Keeps the mouse captured so a panel can be resized by dragging its edge
+    pGraphics->ResizeKeepingMouseCapture(newWidth, PLUG_HEIGHT, pGraphics->GetDrawScale());
 #if defined(APP_API) && defined(OS_WIN)
     if (root != nullptr)
     {

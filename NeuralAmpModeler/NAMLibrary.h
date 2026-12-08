@@ -61,7 +61,9 @@ inline bool NAMLessNoCase(const std::string& a, const std::string& b)
 }
 
 // Width of one library panel, in UI units (same units as PLUG_WIDTH)
-#define NAM_LIBRARY_PANEL_WIDTH 260.0f
+#define NAM_LIBRARY_PANEL_WIDTH 260.0f // default
+#define NAM_LIBRARY_PANEL_MIN_WIDTH 200.0f
+#define NAM_LIBRARY_PANEL_MAX_WIDTH 560.0f // the panel background is cut from the 600-wide main background
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The panel: drawn on the same background as the main UI. Files are grouped by subfolder (click a folder to fold it),
@@ -75,12 +77,14 @@ public:
   using LoadFunc = std::function<void(const std::string& utf8Path)>;
   using FolderChangedFunc = std::function<void(const std::string& utf8Folder)>;
   using FavoritesChangedFunc = std::function<void(const std::vector<std::string>& utf8Paths)>;
+  // Called while the user drags the panel's right edge (finished == false) and once when they let go (true)
+  using WidthChangedFunc = std::function<void(float width, bool finished)>;
 
   // extensions: lower-case, with the dot, e.g. {".nam"} or {".wav", ".nam"}
   NAMLibraryPanelControl(const IRECT& bounds, const char* title, const IBitmap& background,
                          const IBitmap& fieldBackground, const ISVG& folderSVG, const ISVG& leftSVG,
                          const ISVG& rightSVG, std::vector<std::string> extensions, LoadFunc loadFunc, FolderChangedFunc folderChangedFunc,
-                         FavoritesChangedFunc favoritesChangedFunc)
+                         FavoritesChangedFunc favoritesChangedFunc, WidthChangedFunc widthChangedFunc)
   : IControl(bounds)
   , mTitle(title)
   , mBackground(background)
@@ -92,6 +96,7 @@ public:
   , mLoadFunc(std::move(loadFunc))
   , mFolderChangedFunc(std::move(folderChangedFunc))
   , mFavoritesChangedFunc(std::move(favoritesChangedFunc))
+  , mWidthChangedFunc(std::move(widthChangedFunc))
   {
     SetTooltip("Click a file to load it. Star it to keep it at the top. Up/Down keys load the previous/next file.");
   }
@@ -166,6 +171,7 @@ public:
     g.PathClipRegion();
 
     DrawScrollBar(g);
+    DrawResizeGrip(g);
   }
 
   void OnMouseDown(float x, float y, const IMouseMod& mod) override
@@ -174,6 +180,13 @@ public:
     // list rows act on press.
     mPressed = HitTest(x, y);
     mDraggingThumb = false;
+    if (mPressed == kHitResize)
+    {
+      mResizing = true;
+      mResizeStartX = x;
+      mResizeStartWidth = mRECT.W();
+      return;
+    }
     if (mPressed == kHitScrollBar)
     {
       const IRECT thumb = ThumbRect();
@@ -218,6 +231,14 @@ public:
     const int pressed = mPressed;
     mPressed = kHitNone;
     mDraggingThumb = false;
+    if (mResizing)
+    {
+      mResizing = false;
+      if (mWidthChangedFunc)
+        mWidthChangedFunc(mRECT.W(), true);
+      UpdateCursor(HitTest(x, y));
+      return;
+    }
     if (pressed != HitTest(x, y))
       return;
     if (pressed == kHitFolderButton || pressed == kHitFolderName)
@@ -238,8 +259,29 @@ public:
     }
   }
 
+  void OnMouseDblClick(float x, float y, const IMouseMod& mod) override
+  {
+    // Double-click the edge: back to the default width
+    if (HitTest(x, y) == kHitResize)
+    {
+      mPressed = kHitNone;
+      if (mWidthChangedFunc)
+        mWidthChangedFunc(NAM_LIBRARY_PANEL_WIDTH, true);
+      return;
+    }
+    OnMouseDown(x, y, mod);
+  }
+
   void OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod& mod) override
   {
+    if (mResizing)
+    {
+      const float width = std::clamp(std::round(mResizeStartWidth + (x - mResizeStartX)), NAM_LIBRARY_PANEL_MIN_WIDTH,
+                                     NAM_LIBRARY_PANEL_MAX_WIDTH);
+      if (width != mRECT.W() && mWidthChangedFunc)
+        mWidthChangedFunc(width, false);
+      return;
+    }
     if (!mDraggingThumb)
       return;
     const IRECT track = ScrollTrackRect();
@@ -260,6 +302,8 @@ public:
   void OnMouseOver(float x, float y, const IMouseMod& mod) override
   {
     const int hover = HitTest(x, y);
+    if (hover != mHover)
+      UpdateCursor(hover);
     if (hover != mHover || hover >= 0)
     {
       mHover = hover;
@@ -271,6 +315,8 @@ public:
 
   void OnMouseOut() override
   {
+    if (!mResizing)
+      UpdateCursor(kHitNone);
     mHover = kHitNone;
     IControl::OnMouseOut();
   }
@@ -332,6 +378,7 @@ private:
   static constexpr int kHitFolderName = -7;
   static constexpr int kHitPrevious = -8;
   static constexpr int kHitNext = -9;
+  static constexpr int kHitResize = -10;
 
   // Layout ------------------------------------------------------------------------------------------------------------
 
@@ -380,8 +427,13 @@ private:
     return IRECT(track.L, t, track.R, t + thumbH);
   }
 
+  // Drag area along the panel's right edge (the dark margin and bevel outside the content)
+  IRECT ResizeRect() const { return mRECT.GetFromRight(14.0f).GetVPadded(-30.0f); }
+
   int HitTest(float x, float y) const
   {
+    if (ResizeRect().Contains(x, y))
+      return kHitResize;
     if (FolderButtonRect().Contains(x, y))
       return kHitFolderButton;
     if (PreviousButtonRect().Contains(x, y))
@@ -656,6 +708,21 @@ private:
           g.DrawBitmap(mBackground, IRECT(c.destL, r.destT, c.destL + c.w, r.destT + r.h), c.srcX, r.srcY);
   }
 
+  void UpdateCursor(int hover)
+  {
+    if (auto* pGraphics = GetUI())
+      pGraphics->SetMouseCursor(hover == kHitResize || mResizing ? ECursor::SIZEWE : ECursor::ARROW);
+  }
+
+  // A short vertical bar on the right edge, brighter while hovered or dragged
+  void DrawResizeGrip(IGraphics& g)
+  {
+    const bool active = mResizing || mHover == kHitResize;
+    const float x = mRECT.R - 6.0f, cy = mRECT.MH();
+    g.FillRoundRect(PluginColors::NAM_3.WithOpacity(active ? 0.8f : 0.3f), IRECT(x - 1.5f, cy - 16.0f, x + 1.5f, cy + 16.0f),
+                    1.5f);
+  }
+
   void DrawIconButton(IGraphics& g, const ISVG& svg, const IRECT& r, bool hover)
   {
     if (hover)
@@ -856,6 +923,7 @@ private:
   LoadFunc mLoadFunc;
   FolderChangedFunc mFolderChangedFunc;
   FavoritesChangedFunc mFavoritesChangedFunc;
+  WidthChangedFunc mWidthChangedFunc;
 
   std::string mFolder;
   std::string mCurrentFile;
@@ -871,5 +939,8 @@ private:
   float mHoverX = 0.0f;
   int mPressed = kHitNone;
   bool mDraggingThumb = false;
+  bool mResizing = false;
+  float mResizeStartX = 0.0f;
+  float mResizeStartWidth = 0.0f;
   float mDragOffset = 0.0f;
 };
