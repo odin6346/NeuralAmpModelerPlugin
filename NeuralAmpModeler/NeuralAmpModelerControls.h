@@ -8,6 +8,7 @@
 #include <unordered_map> // std::unordered_map
 #include "IControls.h"
 #include "IPlugPaths.h"
+#include "NAMGlyphs.h"
 
 #ifdef OS_WIN
   #include <Windows.h>
@@ -895,8 +896,10 @@ public:
 class NAMAudioStatusControl : public IControl
 {
 public:
-  NAMAudioStatusControl(const IRECT& bounds)
+  // detailRightInset: room kept free at the right of the second line (for a button)
+  NAMAudioStatusControl(const IRECT& bounds, float detailRightInset = 0.0f)
   : IControl(bounds)
+  , mDetailRightInset(detailRightInset)
   {
     SetIgnoreMouse(true);
   }
@@ -914,22 +917,23 @@ public:
       return;
     }
     const auto state = pHost->GetAudioState();
-    const char* driver = state.mAudioDriverType == iplug::kDeviceASIO ? "ASIO" : "DirectSound";
-    std::string device = driver;
-    if (state.mAudioOutDev.GetLength())
-      device += std::string(" - ") + state.mAudioOutDev.Get();
+    const std::string driver = state.mAudioDriverType == iplug::kDeviceASIO ? "ASIO" : "DirectSound";
+    const std::string device = state.mAudioOutDev.GetLength() ? state.mAudioOutDev.Get() : "No device";
     g.DrawText(lineText, Fit(g, lineText, device, top.W()).c_str(), top);
 
-    std::string detail;
+    std::string detail = driver;
     if (pHost->IsAudioRunning())
-      detail = std::to_string(static_cast<int>(pHost->GetRunningSampleRate())) + " Hz, "
-               + std::to_string(pHost->GetRunningBufferSize()) + " samples";
+      detail += "  \xC2\xB7  " + std::to_string(static_cast<int>(pHost->GetRunningSampleRate())) + " Hz  \xC2\xB7  "
+                + std::to_string(pHost->GetRunningBufferSize()) + " samples";
     else
-      detail = "Audio is not running";
-    g.DrawText(detailText, detail.c_str(), bottom);
+      detail += "  \xC2\xB7  not running";
+    const IRECT detailRect = bottom.GetReducedFromRight(mDetailRightInset);
+    g.DrawText(detailText, Fit(g, detailText, detail, detailRect.W()).c_str(), detailRect);
   }
 
 private:
+  float mDetailRightInset;
+
   // Cut str (at a UTF-8 character boundary) and add "..." so it fits in maxWidth
   static std::string Fit(IGraphics& g, const IText& text, const std::string& str, float maxWidth)
   {
@@ -1121,8 +1125,8 @@ public:
         new InputLevelControl(levelArea, kInputCalibrationLevel, mInputLevelBackgroundBitmap, text),
         mControlNames.inputCalibrationLevel, kCtrlTagInputCalibrationLevel);
       inputLevelControl->SetTooltip(
-        "The analog level, in dBu RMS, that corresponds to digital level of 0 dBFS peak in the host as its signal "
-        "enters this plugin.");
+        "Your audio interface's input level, in dBu RMS, that reads as 0 dBFS peak in the plugin. Used when "
+        "Calibrate is on, and by the Calibrated output mode.");
       AddChildControl(new NAMCaptionControl(IRECT(levelArea.L - 20.0f, levelArea.B + 3.0f, levelArea.R + 20.0f, row.B),
                                             "Level at 0 dBFS"));
     }
@@ -1146,10 +1150,11 @@ public:
     // AUDIO (standalone app only): what's in use, and a button to the audio device page. This replaces the
     // File > Preferences dialog.
     {
-      const IRECT row = nextRow(40.0f);
+      // Line 1: the device. Line 2: driver, sample rate, buffer size, and the Change... button at the right.
+      const IRECT row = nextRow(44.0f);
       AddChildControl(new NAMSettingsSectionControl(row, "AUDIO", headingWidth, false));
-      const IRECT buttonArea(right - 100.0f, row.T + 4.0f, right, row.T + 28.0f);
-      AddChildControl(new NAMAudioStatusControl(IRECT(x0, row.T, buttonArea.L - 12.0f, row.B)));
+      const IRECT buttonArea(right - 80.0f, row.MH() + 1.0f, right, row.MH() + 21.0f);
+      AddChildControl(new NAMAudioStatusControl(IRECT(x0, row.T, right, row.B), buttonArea.W() + 12.0f));
       AddNamedChildControl(new NAMTextButtonControl(buttonArea, "Change...",
                                                     [this]() {
                                                       if (auto* page = GetUI()->GetControlWithTag(kCtrlTagAudioSettingsPage))
@@ -1164,19 +1169,19 @@ public:
 #endif
 
     // Footer, below the background's divider: model information (only when a model is loaded) and About
-    const float halfWidth = PLUG_WIDTH / 2.0f - pad;
-    const auto bottomArea = GetRECT().GetPadded(-pad).GetFromBottom(78.0f);
+    // (inset 40 so the text stays clear of the rounded bottom corners)
+    const auto bottomArea = GetRECT().GetPadded(-pad).GetFromBottom(78.0f).GetHPadded(-20.0f);
+    const float halfWidth = 0.5f * bottomArea.W();
     const float lineHeight = 15.0f;
     const auto modelInfoArea = bottomArea.GetFromLeft(halfWidth).GetFromTop(4 * lineHeight);
     const auto aboutArea = bottomArea.GetFromRight(halfWidth).GetFromTop(5 * lineHeight);
+    const auto rightText = text.WithAlign(EAlign::Far);
     AddNamedChildControl(new ModelInfoControl(modelInfoArea, leftStyle), mControlNames.modelInfo);
-    AddNamedChildControl(new AboutControl(aboutArea, leftStyle, leftText), mControlNames.about);
+    AddNamedChildControl(new AboutControl(aboutArea, style.WithValueText(rightText), rightText), mControlNames.about);
 
-    auto closeAction = [&](IControl* pCaller) {
-      static_cast<NAMSettingsPageControl*>(pCaller->GetParent())->HideAnimated(true);
-    };
-    AddNamedChildControl(
-      new NAMSquareButtonControl(CornerButtonArea(GetRECT()), closeAction, mCloseSVG), mControlNames.close);
+    AddNamedChildControl(new NAMGlyphButtonControl(CornerButtonArea(GetRECT()), NAMGlyph::Close,
+                                                   [this]() { HideAnimated(true); }),
+                         mControlNames.close);
 
     OnResize();
   }
