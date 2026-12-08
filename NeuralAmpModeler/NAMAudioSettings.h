@@ -13,6 +13,7 @@
   #include "IControls.h"
   #include "IPlugAPP_host.h"
   #include "Colors.h"
+  #include "NAMGlyphs.h"
 
 using namespace iplug;
 using namespace igraphics;
@@ -42,49 +43,53 @@ public:
 
     const IText titleText(30.0f, COLOR_WHITE, "Michroma-Regular", EAlign::Center, EVAlign::Middle);
     g.DrawText(titleText, "AUDIO", TitleRect());
+    NAMDrawGlyphButton(g, NAMGlyph::Close, CloseRect(), mHover == kHoverClose);
 
-    g.DrawSVG(mCloseSVG, CloseRect());
+    const auto layout = Layout();
 
-    const IText labelText(DEFAULT_TEXT_SIZE + 1.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Far,
-                          EVAlign::Middle);
-    const IText valueText(DEFAULT_TEXT_SIZE + 1.0f, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near,
-                          EVAlign::Middle);
-    const IText disabledText = valueText.WithFGColor(PluginColors::NAM_3.WithOpacity(0.6f));
-
-    for (int row = 0; row < kNumRows; ++row)
+    // Section headings (left column) and the rules between sections
+    const IText headingText(12.0f, PluginColors::NAM_3, "Michroma-Regular", EAlign::Near, EVAlign::Middle);
+    for (const auto& section : layout.sections)
     {
-      const bool enabled = RowEnabled(row);
-      g.DrawText(labelText, kRowLabels[row], LabelRect(row));
-      const IRECT box = ValueRect(row);
-      if (enabled && mHover == row)
-        g.FillRoundRect(PluginColors::MOUSEOVER, box, 3.0f);
-      g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(enabled ? 0.8f : 0.3f), box, 3.0f);
-      const std::string value = RowValue(row);
-      g.PathClipRegion(box.GetReducedFromRight(18.0f));
-      g.DrawText(enabled ? valueText : disabledText, value.c_str(), box.GetReducedFromLeft(8.0f));
-      g.PathClipRegion();
-      if (enabled)
+      g.DrawText(headingText, section.name, IRECT(kLeft, section.top, kLeft + kHeadingWidth, section.top + kRowHeight));
+      if (section.ruleY > 0.0f)
       {
-        // Drop-down arrow
-        const IRECT arrow = box.GetFromRight(18.0f).GetCentredInside(8.0f, 5.0f);
-        g.FillTriangle(PluginColors::NAM_THEMECOLOR, arrow.L, arrow.T, arrow.R, arrow.T, arrow.MW(), arrow.B);
+        g.DrawLine(IColor(150, 12, 14, 17), kLeft, section.ruleY, mRECT.R - kRight, section.ruleY);
+        g.DrawLine(IColor(17, 255, 255, 255), kLeft, section.ruleY + 1.0f, mRECT.R - kRight, section.ruleY + 1.0f);
       }
     }
 
+    const IText labelText(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle);
+    const IText valueText(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle);
+    for (const auto& item : layout.items)
+    {
+      g.DrawText(labelText, item.label, item.labelRect);
+      const IRECT& box = item.valueRect;
+      g.FillRoundRect(COLOR_BLACK.WithOpacity(0.35f), box, 4.0f);
+      if (mHover == item.row)
+        g.FillRoundRect(PluginColors::MOUSEOVER, box, 4.0f);
+      g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(mHover == item.row ? 0.9f : 0.5f), box, 4.0f);
+      const IRECT textRect = box.GetReducedFromLeft(8.0f).GetReducedFromRight(20.0f);
+      g.DrawText(valueText, Fit(g, valueText, RowValue(item.row), textRect.W()).c_str(), textRect);
+      const IRECT arrow = box.GetFromRight(18.0f).GetCentredInside(8.0f, 5.0f);
+      g.FillTriangle(PluginColors::NAM_THEMECOLOR, arrow.L, arrow.T, arrow.R, arrow.T, arrow.MW(), arrow.B);
+    }
+
+    // Footer, below the background's divider: status on the left, ASIO control panel button on the right
+    const IText statusText(DEFAULT_TEXT_SIZE, mStatusIsError ? COLOR_RED.WithContrast(0.3f) : PluginColors::NAM_3,
+                           nullptr, EAlign::Near, EVAlign::Middle);
+    const IRECT status = StatusRect();
+    g.DrawText(statusText, Fit(g, statusText, mStatus, status.W()).c_str(), status);
     if (mChoices.hasDriverControlPanel)
     {
       const IRECT r = ControlPanelRect();
       if (mHover == kHoverControlPanel)
-        g.FillRoundRect(PluginColors::MOUSEOVER, r, 3.0f);
-      g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.8f), r, 3.0f);
+        g.FillRoundRect(PluginColors::MOUSEOVER, r, 4.0f);
+      g.DrawRoundRect(PluginColors::NAM_THEMECOLOR.WithOpacity(0.8f), r, 4.0f);
       const IText buttonText(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center,
                              EVAlign::Middle);
-      g.DrawText(buttonText, "Driver control panel...", r);
+      g.DrawText(buttonText, "ASIO control panel...", r);
     }
-
-    const IText statusText(DEFAULT_TEXT_SIZE, mStatusIsError ? COLOR_RED.WithContrast(0.3f) : PluginColors::NAM_3,
-                           nullptr, EAlign::Center, EVAlign::Middle);
-    g.DrawText(statusText, mStatus.c_str(), StatusRect());
   }
 
   void OnMouseDown(float x, float y, const IMouseMod& mod) override { mPressed = HitTest(x, y); }
@@ -166,15 +171,88 @@ private:
     kRowBufferSize,
     kNumRows
   };
-  static constexpr const char* kRowLabels[kNumRows] = {"Driver",          "Input device", "Input channel",
-                                                       "Output device",   "Output channels", "Sample rate",
-                                                       "Buffer size"};
   static constexpr int kHoverNone = -1;
   static constexpr int kHoverClose = -2;
   static constexpr int kHoverControlPanel = -3;
-  static constexpr float kRowHeight = 26.0f;
+  static constexpr float kRowHeight = 24.0f;
+  static constexpr float kRowPitch = 28.0f;
+  static constexpr float kSectionGap = 16.0f;
+  static constexpr float kLeft = 40.0f; // page margins, clear of the background's bevel
+  static constexpr float kRight = 40.0f;
+  static constexpr float kHeadingWidth = 120.0f;
+  static constexpr float kLabelWidth = 90.0f;
+  static constexpr float kFooterTop = 300.0f; // the background's divider is just above
 
   static IPlugAPPHost* Host() { return IPlugAPPHost::sInstance.get(); }
+
+  struct LayoutItem
+  {
+    int row;
+    const char* label;
+    IRECT labelRect;
+    IRECT valueRect;
+  };
+  struct LayoutSection
+  {
+    const char* name;
+    float top;
+    float ruleY; // rule above the section, or 0
+  };
+  struct PageLayout
+  {
+    std::vector<LayoutItem> items;
+    std::vector<LayoutSection> sections;
+  };
+
+  // DEVICE: driver and device(s). With ASIO one device does input and output, so it gets a single row.
+  // CHANNELS: input, output. FORMAT: sample rate and buffer size side by side.
+  PageLayout Layout() const
+  {
+    PageLayout layout;
+    const float fieldsL = mRECT.L + kLeft + kHeadingWidth;
+    const float fieldsR = mRECT.R - kRight;
+    float y = mRECT.T + 96.0f;
+    auto addRow = [&](int row, const char* label) {
+      layout.items.push_back({row, label, IRECT(fieldsL, y, fieldsL + kLabelWidth, y + kRowHeight),
+                              IRECT(fieldsL + kLabelWidth, y, fieldsR, y + kRowHeight)});
+      y += kRowPitch;
+    };
+    auto startSection = [&](const char* name) {
+      float ruleY = 0.0f;
+      if (!layout.sections.empty())
+      {
+        ruleY = y - kRowPitch + kRowHeight + 0.5f * kSectionGap + 0.5f;
+        y += kSectionGap;
+      }
+      layout.sections.push_back({name, y, ruleY});
+    };
+
+    startSection("DEVICE");
+    addRow(kRowDriver, "Driver");
+    if (mChoices.inputDeviceFollowsOutput)
+      addRow(kRowOutputDevice, "Device");
+    else
+    {
+      addRow(kRowInputDevice, "Input");
+      addRow(kRowOutputDevice, "Output");
+    }
+
+    startSection("CHANNELS");
+    addRow(kRowInputChannel, "Input");
+    addRow(kRowOutputChannels, "Output");
+
+    startSection("FORMAT");
+    {
+      const float half = 0.5f * (fieldsR - fieldsL);
+      const float gap = 10.0f;
+      layout.items.push_back({kRowSampleRate, "Sample rate", IRECT(fieldsL, y, fieldsL + kLabelWidth, y + kRowHeight),
+                              IRECT(fieldsL + kLabelWidth, y, fieldsL + half - gap, y + kRowHeight)});
+      const float l2 = fieldsL + half + gap;
+      layout.items.push_back({kRowBufferSize, "Buffer", IRECT(l2, y, l2 + 50.0f, y + kRowHeight),
+                              IRECT(l2 + 50.0f, y, fieldsR, y + kRowHeight)});
+    }
+    return layout;
+  }
 
   IRECT ContentRect() const { return mRECT.GetPadded(-30.0f); }
   IRECT TitleRect() const { return ContentRect().GetFromTop(50.0f); }
@@ -182,23 +260,22 @@ private:
   {
     return mRECT.GetPadded(-20.0f).GetFromTRHC(50.0f, 50.0f).GetCentredInside(20.0f, 20.0f);
   }
-  IRECT RowRect(int row) const
+  IRECT ValueRect(int row) const
   {
-    const IRECT content = ContentRect();
-    const float top = content.T + 58.0f + row * (kRowHeight + 4.0f);
-    return IRECT(content.L, top, content.R, top + kRowHeight);
+    for (const auto& item : Layout().items)
+      if (item.row == row)
+        return item.valueRect;
+    return IRECT();
   }
-  IRECT LabelRect(int row) const { return RowRect(row).GetFromLeft(150.0f).GetReducedFromRight(12.0f); }
-  IRECT ValueRect(int row) const { return RowRect(row).GetReducedFromLeft(150.0f).GetReducedFromRight(40.0f); }
   IRECT ControlPanelRect() const
   {
-    const IRECT last = RowRect(kNumRows - 1);
-    return IRECT(last.MW() - 90.0f, last.B + 10.0f, last.MW() + 90.0f, last.B + 34.0f);
+    const float r = mRECT.R - kRight;
+    return IRECT(r - 160.0f, mRECT.T + kFooterTop + 12.0f, r, mRECT.T + kFooterTop + 36.0f);
   }
   IRECT StatusRect() const
   {
-    const IRECT content = ContentRect();
-    return content.GetFromBottom(20.0f);
+    const float r = mChoices.hasDriverControlPanel ? ControlPanelRect().L - 12.0f : mRECT.R - kRight;
+    return IRECT(mRECT.L + kLeft, mRECT.T + kFooterTop + 12.0f, r, mRECT.T + kFooterTop + 36.0f);
   }
 
   int HitTest(float x, float y) const
@@ -207,10 +284,29 @@ private:
       return kHoverClose;
     if (mChoices.hasDriverControlPanel && ControlPanelRect().Contains(x, y))
       return kHoverControlPanel;
-    for (int row = 0; row < kNumRows; ++row)
-      if (ValueRect(row).Contains(x, y) && RowEnabled(row))
-        return row;
+    if (Host() == nullptr)
+      return kHoverNone;
+    for (const auto& item : Layout().items)
+      if (item.valueRect.Contains(x, y))
+        return item.row;
     return kHoverNone;
+  }
+
+  // Cut str (at a UTF-8 character boundary) and add "..." so it fits in maxWidth
+  static std::string Fit(IGraphics& g, const IText& text, const std::string& str, float maxWidth)
+  {
+    IRECT bounds;
+    if (g.MeasureText(text, str.c_str(), bounds) <= maxWidth)
+      return str;
+    for (size_t n = str.size(); n > 0; --n)
+    {
+      if ((static_cast<unsigned char>(str[n]) & 0xC0) == 0x80)
+        continue;
+      const std::string candidate = str.substr(0, n) + "...";
+      if (g.MeasureText(text, candidate.c_str(), bounds) <= maxWidth)
+        return candidate;
+    }
+    return "...";
   }
 
   bool RowEnabled(int row) const

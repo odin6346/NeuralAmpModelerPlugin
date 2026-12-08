@@ -344,11 +344,14 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
         if (HWND view = static_cast<HWND>(pGraphics->GetWindow()))
           PostMessage(GetAncestor(view, GA_ROOT), WM_SYSCOMMAND, command, 0);
       };
-      const IRECT minimizeArea(contentArea.L, contentArea.T, contentArea.L + 22.0f, contentArea.T + 20.0f);
-      pGraphics->AttachControl(new NAMTextButtonControl(minimizeArea, "-", [sysCommand]() { sysCommand(SC_MINIMIZE); }))
+      // Same size, height and style as the gear button, mirrored to the top-left corner
+      const IRECT minimizeArea = b.GetPadded(-20.0f).GetFromTLHC(50.0f, 50.0f).GetCentredInside(20.0f, 20.0f);
+      pGraphics
+        ->AttachControl(new NAMGlyphButtonControl(minimizeArea, NAMGlyph::Minimize, [sysCommand]() { sysCommand(SC_MINIMIZE); }))
         ->SetTooltip("Minimize");
       pGraphics
-        ->AttachControl(new NAMTextButtonControl(minimizeArea.GetHShifted(26.0f), "x", [sysCommand]() { sysCommand(SC_CLOSE); }))
+        ->AttachControl(new NAMGlyphButtonControl(minimizeArea.GetHShifted(28.0f), NAMGlyph::Close,
+                                                  [sysCommand]() { sysCommand(SC_CLOSE); }))
         ->SetTooltip("Close");
     }
 #endif

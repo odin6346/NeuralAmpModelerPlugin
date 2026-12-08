@@ -8,6 +8,7 @@
 #include <unordered_map> // std::unordered_map
 #include "IControls.h"
 #include "IPlugPaths.h"
+#include "NAMGlyphs.h"
 
 #ifdef OS_WIN
   #include <Windows.h>
@@ -1178,11 +1179,9 @@ public:
     AddNamedChildControl(new ModelInfoControl(modelInfoArea, leftStyle), mControlNames.modelInfo);
     AddNamedChildControl(new AboutControl(aboutArea, style.WithValueText(rightText), rightText), mControlNames.about);
 
-    auto closeAction = [&](IControl* pCaller) {
-      static_cast<NAMSettingsPageControl*>(pCaller->GetParent())->HideAnimated(true);
-    };
-    AddNamedChildControl(
-      new NAMSquareButtonControl(CornerButtonArea(GetRECT()), closeAction, mCloseSVG), mControlNames.close);
+    AddNamedChildControl(new NAMGlyphButtonControl(CornerButtonArea(GetRECT()), NAMGlyph::Close,
+                                                   [this]() { HideAnimated(true); }),
+                         mControlNames.close);
 
     OnResize();
   }
