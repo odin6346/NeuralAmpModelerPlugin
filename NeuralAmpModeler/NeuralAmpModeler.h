@@ -147,6 +147,7 @@ private:
   // Show only the knobs whose section is enabled (noise gate threshold, EQ knobs)
   // and spread the visible ones evenly across the knob row.
   void _LayoutKnobs();
+  void _UpdateInputCalibrationLevelControl();
   // Resize the window for the open library panels and place them to the left of the main UI
   // (IR panel far left, Model panel next to the main UI).
   void _LayoutLibraryPanels();
