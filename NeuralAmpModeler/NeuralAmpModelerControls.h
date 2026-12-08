@@ -862,7 +862,7 @@ class OutputModeControl : public IVRadioButtonControl
 public:
   OutputModeControl(const IRECT& bounds, int paramIdx, const IVStyle& style, float buttonSize)
   : IVRadioButtonControl(
-    bounds, paramIdx, {}, "Output Mode", style, EVShape::Ellipse, EDirection::Vertical, buttonSize){};
+    bounds, paramIdx, {}, "", style.WithShowLabel(false), EVShape::Ellipse, EDirection::Horizontal, buttonSize){};
 
   void SetNormalizedDisable(const bool disable)
   {
@@ -871,7 +871,7 @@ public:
     ss << "Normalized";
     if (disable)
     {
-      ss << " [Not supported by model]";
+      ss << " (n/a)";
     }
     mTabLabels.Get(1)->Set(ss.str().c_str());
   };
@@ -882,10 +882,123 @@ public:
     ss << "Calibrated";
     if (disable)
     {
-      ss << " [Not supported by model]";
+      ss << " (n/a)";
     }
     mTabLabels.Get(2)->Set(ss.str().c_str());
   };
+};
+
+#if defined(APP_API) && defined(OS_WIN)
+  #include "IPlugAPP_host.h"
+
+// Settings page (standalone app): the audio driver and device in use, and the running sample rate and buffer size
+class NAMAudioStatusControl : public IControl
+{
+public:
+  NAMAudioStatusControl(const IRECT& bounds)
+  : IControl(bounds)
+  {
+    SetIgnoreMouse(true);
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    const IText lineText(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Near, EVAlign::Middle);
+    const IText detailText(DEFAULT_TEXT_SIZE - 1.0f, PluginColors::NAM_3, nullptr, EAlign::Near, EVAlign::Middle);
+    const IRECT top = mRECT.GetFromTop(mRECT.H() * 0.5f), bottom = mRECT.GetFromBottom(mRECT.H() * 0.5f);
+
+    auto* pHost = iplug::IPlugAPPHost::sInstance.get();
+    if (pHost == nullptr)
+    {
+      g.DrawText(detailText, "Audio settings are not available.", top);
+      return;
+    }
+    const auto state = pHost->GetAudioState();
+    const char* driver = state.mAudioDriverType == iplug::kDeviceASIO ? "ASIO" : "DirectSound";
+    std::string device = driver;
+    if (state.mAudioOutDev.GetLength())
+      device += std::string(" - ") + state.mAudioOutDev.Get();
+    g.DrawText(lineText, Fit(g, lineText, device, top.W()).c_str(), top);
+
+    std::string detail;
+    if (pHost->IsAudioRunning())
+      detail = std::to_string(static_cast<int>(pHost->GetRunningSampleRate())) + " Hz, "
+               + std::to_string(pHost->GetRunningBufferSize()) + " samples";
+    else
+      detail = "Audio is not running";
+    g.DrawText(detailText, detail.c_str(), bottom);
+  }
+
+private:
+  // Cut str (at a UTF-8 character boundary) and add "..." so it fits in maxWidth
+  static std::string Fit(IGraphics& g, const IText& text, const std::string& str, float maxWidth)
+  {
+    IRECT bounds;
+    if (g.MeasureText(text, str.c_str(), bounds) <= maxWidth)
+      return str;
+    for (size_t n = str.size(); n > 0; --n)
+    {
+      if ((static_cast<unsigned char>(str[n]) & 0xC0) == 0x80)
+        continue;
+      const std::string candidate = str.substr(0, n) + "...";
+      if (g.MeasureText(text, candidate.c_str(), bounds) <= maxWidth)
+        return candidate;
+    }
+    return "...";
+  }
+};
+#endif
+
+// Settings page section: heading on the left of the row, faint rule under the row
+class NAMSettingsSectionControl : public IControl
+{
+public:
+  NAMSettingsSectionControl(const IRECT& bounds, const char* label, float headingWidth, bool ruleBelow)
+  : IControl(bounds)
+  , mLabel(label)
+  , mHeadingWidth(headingWidth)
+  , mRuleBelow(ruleBelow)
+  {
+    SetIgnoreMouse(true);
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    const IText text(12.0f, PluginColors::NAM_3, "Michroma-Regular", EAlign::Near, EVAlign::Top);
+    g.DrawText(text, mLabel.c_str(), mRECT.GetFromLeft(mHeadingWidth).GetReducedFromTop(4.0f), &mBlend);
+    if (mRuleBelow)
+    {
+      const float y = mRECT.B + 0.5f;
+      g.DrawLine(IColor(150, 12, 14, 17), mRECT.L, y, mRECT.R, y, &mBlend);
+      g.DrawLine(IColor(17, 255, 255, 255), mRECT.L, y + 1.0f, mRECT.R, y + 1.0f, &mBlend);
+    }
+  }
+
+private:
+  std::string mLabel;
+  float mHeadingWidth;
+  bool mRuleBelow;
+};
+
+// Small caption under a control on the settings page
+class NAMCaptionControl : public IControl
+{
+public:
+  NAMCaptionControl(const IRECT& bounds, const char* label)
+  : IControl(bounds)
+  , mLabel(label)
+  {
+    SetIgnoreMouse(true);
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    const IText text(DEFAULT_TEXT_SIZE, PluginColors::NAM_THEMEFONTCOLOR, nullptr, EAlign::Center, EVAlign::Middle);
+    g.DrawText(text, mLabel.c_str(), mRECT, &mBlend);
+  }
+
+private:
+  std::string mLabel;
 };
 
 class NAMSettingsPageControl : public IContainerBaseWithNamedChildren
@@ -974,56 +1087,70 @@ public:
     const auto titleArea = GetRECT().GetPadded(-(pad + 10.0f)).GetFromTop(50.0f);
     AddNamedChildControl(new IVLabelControl(titleArea, "SETTINGS", titleStyle), mControlNames.title);
 
-    // Attach input/output calibration controls
+    // Sections, one per row: heading on the left, controls on the right
+    const IRECT page = GetRECT();
+    const float left = page.L + 40.0f, right = page.R - 40.0f;
+    const float headingWidth = 120.0f;
+    const float x0 = left + headingWidth;
+    const float sectionGap = 14.0f;
+    float y = titleArea.B + 22.0f;
+    auto nextRow = [&](float height) {
+      const IRECT row(left, y, right, y + height);
+      y += height + sectionGap;
+      return row;
+    };
+#if defined(APP_API) && defined(OS_WIN)
+    const bool hasAudioSection = true;
+#else
+    const bool hasAudioSection = false;
+#endif
+
+    // INPUT: calibration switch, and the calibration level (greyed out while calibration is off)
     {
-      const float height = NAM_KNOB_HEIGHT + NAM_SWTICH_HEIGHT + 10.0f;
-      const float width = titleArea.W();
-      const auto inputOutputArea = titleArea.GetFromBottom(height).GetTranslated(0.0f, height);
-      const auto inputArea = inputOutputArea.GetFromLeft(0.5f * width);
-      const auto outputArea = inputOutputArea.GetFromRight(0.5f * width);
+      const IRECT row = nextRow(NAM_SWTICH_HEIGHT);
+      AddChildControl(new NAMSettingsSectionControl(row, "INPUT", headingWidth, true));
+      const float knobWidth = 87.0f; // same switch size as on the main page
+      const IRECT switchArea(x0, row.T, x0 + knobWidth, row.B);
+      AddNamedChildControl(
+        new NAMSwitchControl(switchArea, kCalibrateInput, "Calibrate", mStyle, mSwitchBitmap),
+        mControlNames.calibrateInput, kCtrlTagCalibrateInput)
+        ->SetTooltip("Match the model's input level to your interface's calibration.");
 
-      const float knobWidth = 87.0f; // HACK based on looking at the main page knobs.
-      const auto inputLevelArea =
-        inputArea.GetFromTop(NAM_KNOB_HEIGHT).GetFromBottom(25.0f).GetMidHPadded(0.5f * knobWidth);
-      const auto inputSwitchArea = inputArea.GetFromBottom(NAM_SWTICH_HEIGHT).GetMidHPadded(0.5f * knobWidth);
-
+      const IRECT levelArea(switchArea.R + 30.0f, row.T + 2.0f, switchArea.R + 30.0f + 110.0f, row.T + 27.0f);
       auto* inputLevelControl = AddNamedChildControl(
-        new InputLevelControl(inputLevelArea, kInputCalibrationLevel, mInputLevelBackgroundBitmap, text),
+        new InputLevelControl(levelArea, kInputCalibrationLevel, mInputLevelBackgroundBitmap, text),
         mControlNames.inputCalibrationLevel, kCtrlTagInputCalibrationLevel);
       inputLevelControl->SetTooltip(
         "The analog level, in dBu RMS, that corresponds to digital level of 0 dBFS peak in the host as its signal "
         "enters this plugin.");
-      AddNamedChildControl(
-        new NAMSwitchControl(inputSwitchArea, kCalibrateInput, "Calibrate Input", mStyle, mSwitchBitmap),
-        mControlNames.calibrateInput, kCtrlTagCalibrateInput);
+      AddChildControl(new NAMCaptionControl(IRECT(levelArea.L - 20.0f, levelArea.B + 3.0f, levelArea.R + 20.0f, row.B),
+                                            "Level at 0 dBFS"));
+    }
 
-      // Same-ish height & width as input controls
-      const auto outputRadioArea = outputArea.GetFromBottom(
-        1.1f * (inputLevelArea.H() + inputSwitchArea.H())); // .GetMidHPadded(0.55f * knobWidth);
+    // OUTPUT: Raw / Normalized / Calibrated in one row
+    {
+      const IRECT row = nextRow(36.0f);
+      AddChildControl(new NAMSettingsSectionControl(row, "OUTPUT", headingWidth, hasAudioSection));
+      const IRECT radioArea(x0, row.T, right, row.T + 24.0f);
       const float buttonSize = 10.0f;
       auto* outputModeControl =
-        AddNamedChildControl(new OutputModeControl(outputRadioArea, kOutputMode, mRadioButtonStyle, buttonSize),
+        AddNamedChildControl(new OutputModeControl(radioArea, kOutputMode, mRadioButtonStyle, buttonSize),
                              mControlNames.outputMode, kCtrlTagOutputMode);
       outputModeControl->SetTooltip(
         "How to adjust the level of the output.\nRaw=No adjustment.\nNormalized=Adjust the level so that all models "
-        "are about the same loudness.\nCalibrated=Match the input's digital-analog calibration.");
+        "are about the same loudness.\nCalibrated=Match the input's digital-analog calibration.\n(n/a) = not "
+        "supported by the loaded model.");
     }
 
-    const float halfWidth = PLUG_WIDTH / 2.0f - pad;
-    const auto bottomArea = GetRECT().GetPadded(-pad).GetFromBottom(78.0f);
-    const float lineHeight = 15.0f;
-    const auto modelInfoArea = bottomArea.GetFromLeft(halfWidth).GetFromTop(4 * lineHeight);
-    const auto aboutArea = bottomArea.GetFromRight(halfWidth).GetFromTop(5 * lineHeight);
-    AddNamedChildControl(new ModelInfoControl(modelInfoArea, leftStyle), mControlNames.modelInfo);
-    AddNamedChildControl(new AboutControl(aboutArea, leftStyle, leftText), mControlNames.about);
-
 #if defined(APP_API) && defined(OS_WIN)
-    // Standalone app only: open the audio device settings page (driver, devices, channels, sample rate, buffer
-    // size). This replaces the File > Preferences dialog.
+    // AUDIO (standalone app only): what's in use, and a button to the audio device page. This replaces the
+    // File > Preferences dialog.
     {
-      const auto audioButtonArea =
-        IRECT(GetRECT().MW() - 90.0f, bottomArea.T - 34.0f, GetRECT().MW() + 90.0f, bottomArea.T - 10.0f);
-      AddNamedChildControl(new NAMTextButtonControl(audioButtonArea, "Audio device settings...",
+      const IRECT row = nextRow(40.0f);
+      AddChildControl(new NAMSettingsSectionControl(row, "AUDIO", headingWidth, false));
+      const IRECT buttonArea(right - 100.0f, row.T + 4.0f, right, row.T + 28.0f);
+      AddChildControl(new NAMAudioStatusControl(IRECT(x0, row.T, buttonArea.L - 12.0f, row.B)));
+      AddNamedChildControl(new NAMTextButtonControl(buttonArea, "Change...",
                                                     [this]() {
                                                       if (auto* page = GetUI()->GetControlWithTag(kCtrlTagAudioSettingsPage))
                                                       {
@@ -1035,6 +1162,15 @@ public:
         ->SetTooltip("Driver, input/output devices and channels, sample rate, buffer size");
     }
 #endif
+
+    // Footer, below the background's divider: model information (only when a model is loaded) and About
+    const float halfWidth = PLUG_WIDTH / 2.0f - pad;
+    const auto bottomArea = GetRECT().GetPadded(-pad).GetFromBottom(78.0f);
+    const float lineHeight = 15.0f;
+    const auto modelInfoArea = bottomArea.GetFromLeft(halfWidth).GetFromTop(4 * lineHeight);
+    const auto aboutArea = bottomArea.GetFromRight(halfWidth).GetFromTop(5 * lineHeight);
+    AddNamedChildControl(new ModelInfoControl(modelInfoArea, leftStyle), mControlNames.modelInfo);
+    AddNamedChildControl(new AboutControl(aboutArea, leftStyle, leftText), mControlNames.about);
 
     auto closeAction = [&](IControl* pCaller) {
       static_cast<NAMSettingsPageControl*>(pCaller->GetParent())->HideAnimated(true);
@@ -1090,7 +1226,7 @@ private:
 
     void Draw(IGraphics& g) override
     {
-      g.DrawFittedBitmap(mBitmap, mRECT);
+      g.DrawFittedBitmap(mBitmap, mRECT, &mBlend);
       ITextControl::Draw(g);
     };
 

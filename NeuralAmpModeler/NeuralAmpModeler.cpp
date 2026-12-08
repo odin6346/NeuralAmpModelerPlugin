@@ -336,6 +336,23 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     pGraphics->AttachControl(
       new NAMMeterControl<2>(outputMeterArea, meterBackgroundBitmap, style), kCtrlTagOutputMeter);
 
+#if defined(APP_API) && defined(OS_WIN)
+    // Standalone app has no title bar: minimize and close buttons, top-left. Attached before the
+    // settings pages so those cover them (each page has its own close button).
+    {
+      auto sysCommand = [pGraphics](WPARAM command) {
+        if (HWND view = static_cast<HWND>(pGraphics->GetWindow()))
+          PostMessage(GetAncestor(view, GA_ROOT), WM_SYSCOMMAND, command, 0);
+      };
+      const IRECT minimizeArea(contentArea.L, contentArea.T, contentArea.L + 22.0f, contentArea.T + 20.0f);
+      pGraphics->AttachControl(new NAMTextButtonControl(minimizeArea, "-", [sysCommand]() { sysCommand(SC_MINIMIZE); }))
+        ->SetTooltip("Minimize");
+      pGraphics
+        ->AttachControl(new NAMTextButtonControl(minimizeArea.GetHShifted(26.0f), "x", [sysCommand]() { sysCommand(SC_CLOSE); }))
+        ->SetTooltip("Close");
+    }
+#endif
+
     // Settings/help/about box
     pGraphics->AttachControl(new NAMCircleButtonControl(
       settingsButtonArea,
@@ -363,21 +380,6 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
       ->AttachControl(new NAMKnobControl(slimKnobArea, kSlim, "Slim", style, knobBackgroundBitmap), kCtrlTagSlimKnob)
       ->Hide(true);
 
-#if defined(APP_API) && defined(OS_WIN)
-    // Standalone app has no title bar: minimize and close buttons, top-left
-    {
-      auto sysCommand = [pGraphics](WPARAM command) {
-        if (HWND view = static_cast<HWND>(pGraphics->GetWindow()))
-          PostMessage(GetAncestor(view, GA_ROOT), WM_SYSCOMMAND, command, 0);
-      };
-      const IRECT minimizeArea(contentArea.L, contentArea.T, contentArea.L + 22.0f, contentArea.T + 20.0f);
-      pGraphics->AttachControl(new NAMTextButtonControl(minimizeArea, "-", [sysCommand]() { sysCommand(SC_MINIMIZE); }))
-        ->SetTooltip("Minimize");
-      pGraphics
-        ->AttachControl(new NAMTextButtonControl(minimizeArea.GetHShifted(26.0f), "x", [sysCommand]() { sysCommand(SC_CLOSE); }))
-        ->SetTooltip("Close");
-    }
-#endif
 
 
     // Library panels. They live outside the main UI area (group "LIBRARY") and are positioned by
@@ -683,6 +685,7 @@ void NeuralAmpModeler::OnUIOpen()
   _NotifyLibraryPanels(kMsgTagLoadedModel, modelPath);
   _NotifyLibraryPanels(kMsgTagLoadedCab, cabPath);
   _LayoutLibraryPanels();
+  _UpdateInputCalibrationLevelControl();
 }
 
 void NeuralAmpModeler::OnParamChange(int paramIdx)
@@ -717,9 +720,23 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
       case kNoiseGateActive:
       case kEQActive: _LayoutKnobs(); break;
       case kCabToggle: pGraphics->GetControlWithTag(kCtrlTagCabFileBrowser)->SetDisabled(!active); break;
+      case kCalibrateInput: _UpdateInputCalibrationLevelControl(); break;
       default: break;
     }
   }
+}
+
+void NeuralAmpModeler::_UpdateInputCalibrationLevelControl()
+{
+  // The level only matters while input calibration is on and the model supports it
+  auto* pGraphics = GetUI();
+  if (pGraphics == nullptr)
+    return;
+  auto* pSwitch = pGraphics->GetControlWithTag(kCtrlTagCalibrateInput);
+  auto* pLevel = pGraphics->GetControlWithTag(kCtrlTagInputCalibrationLevel);
+  if (pSwitch == nullptr || pLevel == nullptr)
+    return;
+  pLevel->SetDisabled(pSwitch->IsDisabled() || !GetParam(kCalibrateInput)->Bool());
 }
 
 void NeuralAmpModeler::_LayoutKnobs()
@@ -1252,7 +1269,7 @@ void NeuralAmpModeler::_UpdateControlsFromModel()
 
     const bool disableInputCalibrationControls = !modelInfo.inputCalibrationLevel.known;
     pGraphics->GetControlWithTag(kCtrlTagCalibrateInput)->SetDisabled(disableInputCalibrationControls);
-    pGraphics->GetControlWithTag(kCtrlTagInputCalibrationLevel)->SetDisabled(disableInputCalibrationControls);
+    _UpdateInputCalibrationLevelControl();
     {
       auto* c = static_cast<OutputModeControl*>(pGraphics->GetControlWithTag(kCtrlTagOutputMode));
       c->SetNormalizedDisable(!hasLoudness);
